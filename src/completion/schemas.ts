@@ -18,6 +18,7 @@ export const OpenRouterCompletionChunkSchema = z.union([
             reasoning_details: ReasoningDetailArraySchema.nullish(),
 
             finish_reason: z.string().nullish(),
+            error: OpenRouterErrorResponseSchema.shape.error.nullish(),
             index: z.number().nullish(),
             logprobs: z
               .object({

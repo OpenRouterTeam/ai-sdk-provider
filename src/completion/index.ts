@@ -30,7 +30,10 @@ import {
   WORKFLOW_DESERIALIZE,
   WORKFLOW_SERIALIZE,
 } from '@ai-sdk/provider-utils';
-import { openrouterFailedResponseHandler } from '../schemas/error-response';
+import {
+  extractErrorMessage,
+  openrouterFailedResponseHandler,
+} from '../schemas/error-response';
 import { OpenRouterProviderMetadataSchema } from '../schemas/provider-metadata';
 import { computeTokenUsage, emptyUsage } from '../utils/compute-token-usage';
 import {
@@ -220,7 +223,11 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
       provider: providerRouting,
     };
 
-    const { value: response, responseHeaders } = await postJsonToApi({
+    const {
+      value: response,
+      rawValue: rawResponse,
+      responseHeaders,
+    } = await postJsonToApi({
       url: this.config.url({
         path: '/completions',
         modelId: this.modelId,
@@ -255,6 +262,23 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
     if (!choice) {
       throw new NoContentGeneratedError({
         message: 'No choice in OpenRouter completion response',
+      });
+    }
+
+    // A provider failure after generation started arrives as HTTP 200 with
+    // the error on the choice, next to whatever output was produced.
+    if (choice.error != null) {
+      throw new APICallError({
+        message: extractErrorMessage({ error: choice.error }),
+        url: this.config.url({
+          path: '/completions',
+          modelId: this.modelId,
+        }),
+        requestBodyValues: args,
+        statusCode: 200,
+        responseHeaders,
+        responseBody: JSON.stringify(rawResponse),
+        data: choice.error,
       });
     }
 

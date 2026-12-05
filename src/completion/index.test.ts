@@ -4,11 +4,11 @@ import type {
   SharedV4ProviderOptions,
 } from '@ai-sdk/provider';
 
-import { UnsupportedFunctionalityError } from '@ai-sdk/provider';
+import { APICallError, UnsupportedFunctionalityError } from '@ai-sdk/provider';
 import { convertReadableStreamToArray } from '@ai-sdk/provider-utils/test';
 import { createTestServer } from '@ai-sdk/test-server';
 import { generateText, streamText } from 'ai';
-import { afterAll, afterEach, beforeAll, vi } from 'vitest';
+import { afterAll, afterEach, assert, beforeAll, vi } from 'vitest';
 import { createOpenRouter } from '../provider';
 
 vi.mock('@/src/version', () => ({
@@ -395,6 +395,92 @@ describe('doGenerate', () => {
       });
 
     expect(finishReason).toStrictEqual({ unified: 'other', raw: 'eos' });
+  });
+
+  it('should throw APICallError when the choice carries an error next to partial output', async () => {
+    const error = {
+      code: 502,
+      message: 'Provider disconnected mid-stream',
+      metadata: { error_type: 'provider_unavailable' },
+    };
+    server.urls['https://openrouter.ai/api/v1/completions']!.response = {
+      type: 'json-value',
+      body: {
+        id: 'gen-123',
+        model: 'openai/gpt-3.5-turbo-instruct',
+        choices: [
+          {
+            index: 0,
+            text: 'partial output...',
+            finish_reason: 'error',
+            error,
+          },
+        ],
+      },
+    };
+
+    const thrown = await model
+      .doGenerate({ prompt: TEST_PROMPT })
+      .catch((e: unknown) => e);
+
+    assert(APICallError.isInstance(thrown));
+    expect(thrown.message).toBe('Provider disconnected mid-stream');
+    expect(thrown.statusCode).toBe(200);
+    expect(thrown.isRetryable).toBe(false);
+    expect(thrown.data).toMatchObject(error);
+    // The partial output stays reachable through the raw body.
+    expect(JSON.parse(thrown.responseBody ?? '')).toMatchObject({
+      choices: [{ text: 'partial output...' }],
+    });
+  });
+
+  it('should use the upstream error detail from a choice error', async () => {
+    server.urls['https://openrouter.ai/api/v1/completions']!.response = {
+      type: 'json-value',
+      body: {
+        id: 'gen-123',
+        model: 'openai/gpt-3.5-turbo-instruct',
+        choices: [
+          {
+            index: 0,
+            text: '',
+            finish_reason: 'error',
+            error: {
+              code: 502,
+              message: 'Provider returned error',
+              metadata: {
+                provider_name: 'OpenAI',
+                raw: '{"error":{"message":"Overloaded"}}',
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    const thrown = await model
+      .doGenerate({ prompt: TEST_PROMPT })
+      .catch((e: unknown) => e);
+
+    assert(APICallError.isInstance(thrown));
+    expect(thrown.message).toBe('[OpenAI] Overloaded');
+  });
+
+  it('should parse responses whose choice has a null error', async () => {
+    server.urls['https://openrouter.ai/api/v1/completions']!.response = {
+      type: 'json-value',
+      body: {
+        id: 'gen-123',
+        model: 'openai/gpt-3.5-turbo-instruct',
+        choices: [
+          { index: 0, text: 'Hello!', finish_reason: 'stop', error: null },
+        ],
+      },
+    };
+
+    const { content } = await model.doGenerate({ prompt: TEST_PROMPT });
+
+    expect(content).toStrictEqual([{ type: 'text', text: 'Hello!' }]);
   });
 
   it('should pass the model and the prompt', async () => {
