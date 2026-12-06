@@ -312,6 +312,8 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
         }),
       },
       response: {
+        id: response.id,
+        modelId: response.model,
         headers: responseHeaders,
       },
     };
@@ -394,6 +396,7 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
     let rawUsage: JSONObject | undefined;
     let textId: string | undefined;
     let openrouterResponseId: string | undefined;
+    let openrouterModelId: string | undefined;
     const warnings: Array<SharedV4Warning> = [];
 
     return {
@@ -432,8 +435,21 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
               provider = value.provider;
             }
 
-            if (value.id) {
+            // Report the response id and model once, as soon as they are known.
+            if (value.id && value.id !== openrouterResponseId) {
               openrouterResponseId = value.id;
+              controller.enqueue({
+                type: 'response-metadata',
+                id: value.id,
+              });
+            }
+
+            if (value.model && value.model !== openrouterModelId) {
+              openrouterModelId = value.model;
+              controller.enqueue({
+                type: 'response-metadata',
+                modelId: value.model,
+              });
             }
 
             if (value.usage != null) {
