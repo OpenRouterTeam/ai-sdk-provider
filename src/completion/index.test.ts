@@ -133,6 +133,17 @@ describe('doGenerate', () => {
     expect(text).toStrictEqual('Hello, World!');
   });
 
+  it('should expose the response id and model id', async () => {
+    prepareJsonResponse({ content: 'Hello' });
+
+    const { response } = await model.doGenerate({
+      prompt: TEST_PROMPT,
+    });
+
+    expect(response?.id).toBe('cmpl-96cAM1v77r4jXa4qb2NSmRREV5oWB');
+    expect(response?.modelId).toBe('openai/gpt-3.5-turbo-instruct');
+  });
+
   it('should extract usage', async () => {
     prepareJsonResponse({
       content: '',
@@ -573,6 +584,8 @@ describe('doStream', () => {
     const elements = await convertReadableStreamToArray(stream);
     expect(elements).toStrictEqual([
       { type: 'stream-start', warnings: [] },
+      { type: 'response-metadata', id: 'cmpl-96c64EdfhOw8pjFFgVpLuT8k2MtdT' },
+      { type: 'response-metadata', modelId: 'openai/gpt-3.5-turbo-instruct' },
       { type: 'text-start', id: 'cmpl-96c64EdfhOw8pjFFgVpLuT8k2MtdT' },
       {
         type: 'text-delta',
@@ -589,6 +602,7 @@ describe('doStream', () => {
         delta: 'World!',
         id: 'cmpl-96c64EdfhOw8pjFFgVpLuT8k2MtdT',
       },
+      { type: 'response-metadata', id: 'cmpl-96c3yLQE1TtZCd6n6OILVmzev8M8H' },
       {
         type: 'text-delta',
         delta: '',
