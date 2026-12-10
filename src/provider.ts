@@ -22,6 +22,18 @@ import type {
   OpenRouterImageSettings,
 } from './types/openrouter-image-settings';
 import type {
+  OpenRouterRerankingModelId,
+  OpenRouterRerankingSettings,
+} from './types/openrouter-reranking-settings';
+import type {
+  OpenRouterSpeechModelId,
+  OpenRouterSpeechSettings,
+} from './types/openrouter-speech-settings';
+import type {
+  OpenRouterTranscriptionModelId,
+  OpenRouterTranscriptionSettings,
+} from './types/openrouter-transcription-settings';
+import type {
   OpenRouterVideoModelId,
   OpenRouterVideoSettings,
 } from './types/openrouter-video-settings';
@@ -33,7 +45,10 @@ import { OpenRouterCompletionLanguageModel } from './completion';
 import { OpenRouterEmbeddingModel } from './embedding';
 import { OpenRouterEvaluationModel } from './evaluation';
 import { OpenRouterImageModel } from './image';
+import { OpenRouterRerankingModel } from './reranking';
+import { OpenRouterSpeechModel } from './speech';
 import { webSearch } from './tool/web-search';
+import { OpenRouterTranscriptionModel } from './transcription';
 import { withUserAgentSuffix } from './utils/with-user-agent-suffix';
 import { VERSION } from './version';
 import { OpenRouterVideoModel } from './video';
@@ -89,7 +104,16 @@ Creates an OpenRouter completion model for text generation.
   ): OpenRouterCompletionLanguageModel;
 
   /**
-Creates an OpenRouter text embedding model. (AI SDK v5)
+   * Creates an OpenRouter text embedding model.
+   */
+  embeddingModel(
+    modelId: OpenRouterEmbeddingModelId,
+    settings?: OpenRouterEmbeddingSettings,
+  ): OpenRouterEmbeddingModel;
+
+  /**
+Creates an OpenRouter text embedding model. Alias of `embeddingModel`
+(AI SDK v5 name, deprecated since AI SDK v6 in favour of `embeddingModel`).
    */
   textEmbeddingModel(
     modelId: OpenRouterEmbeddingModelId,
@@ -114,12 +138,36 @@ Creates an OpenRouter image model for image generation.
   ): OpenRouterImageModel;
 
   /**
+Creates an OpenRouter reranking model for reranking documents against a query.
+   */
+  rerankingModel(
+    modelId: OpenRouterRerankingModelId,
+    settings?: OpenRouterRerankingSettings,
+  ): OpenRouterRerankingModel;
+
+  /**
 Creates an OpenRouter video model for video generation.
    */
   videoModel(
     modelId: OpenRouterVideoModelId,
     settings?: OpenRouterVideoSettings,
   ): OpenRouterVideoModel;
+
+  /**
+Creates an OpenRouter transcription (speech-to-text) model, for use with `transcribe()`.
+   */
+  transcriptionModel(
+    modelId: OpenRouterTranscriptionModelId,
+    settings?: OpenRouterTranscriptionSettings,
+  ): OpenRouterTranscriptionModel;
+
+  /**
+Creates an OpenRouter speech (text-to-speech) model, for use with `generateSpeech()`.
+   */
+  speechModel(
+    modelId: OpenRouterSpeechModelId,
+    settings?: OpenRouterSpeechSettings,
+  ): OpenRouterSpeechModel;
 
   /**
 Creates an OpenRouter decision model backed by the Decisions API, for use with `experimental_evaluate`.
@@ -326,12 +374,48 @@ export function createOpenRouter(
       extraBody: options.extraBody,
     });
 
+  const createRerankingModel = (
+    modelId: OpenRouterRerankingModelId,
+    settings: OpenRouterRerankingSettings = {},
+  ) =>
+    new OpenRouterRerankingModel(modelId, settings, {
+      provider: 'openrouter.reranking',
+      url: ({ path }) => `${baseURL}${path}`,
+      headers: getHeaders,
+      fetch: options.fetch,
+      extraBody: options.extraBody,
+    });
+
   const createVideoModel = (
     modelId: OpenRouterVideoModelId,
     settings: OpenRouterVideoSettings = {},
   ) =>
     new OpenRouterVideoModel(modelId, settings, {
       provider: 'openrouter.video',
+      url: ({ path }) => `${baseURL}${path}`,
+      headers: getHeaders,
+      fetch: options.fetch,
+      extraBody: options.extraBody,
+    });
+
+  const createTranscriptionModel = (
+    modelId: OpenRouterTranscriptionModelId,
+    settings: OpenRouterTranscriptionSettings = {},
+  ) =>
+    new OpenRouterTranscriptionModel(modelId, settings, {
+      provider: 'openrouter.transcription',
+      url: ({ path }) => `${baseURL}${path}`,
+      headers: getHeaders,
+      fetch: options.fetch,
+      extraBody: options.extraBody,
+    });
+
+  const createSpeechModel = (
+    modelId: OpenRouterSpeechModelId,
+    settings: OpenRouterSpeechSettings = {},
+  ) =>
+    new OpenRouterSpeechModel(modelId, settings, {
+      provider: 'openrouter.speech',
       url: ({ path }) => `${baseURL}${path}`,
       headers: getHeaders,
       fetch: options.fetch,
@@ -363,13 +447,18 @@ export function createOpenRouter(
     settings?: OpenRouterChatSettings | OpenRouterCompletionSettings,
   ) => createLanguageModel(modelId, settings);
 
+  provider.specificationVersion = 'v4';
   provider.languageModel = createLanguageModel;
   provider.chat = createChatModel;
   provider.completion = createCompletionModel;
+  provider.embeddingModel = createEmbeddingModel;
   provider.textEmbeddingModel = createEmbeddingModel;
   provider.embedding = createEmbeddingModel; // deprecated alias for v4 compatibility
   provider.imageModel = createImageModel;
+  provider.rerankingModel = createRerankingModel;
   provider.videoModel = createVideoModel;
+  provider.transcriptionModel = createTranscriptionModel;
+  provider.speechModel = createSpeechModel;
   provider.decisionModel = createEvaluationModel;
   provider.evaluationModel = createEvaluationModel;
   provider.tools = {

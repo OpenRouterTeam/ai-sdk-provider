@@ -2,6 +2,7 @@ import type {
   LanguageModelV4Content,
   LanguageModelV4Prompt,
   LanguageModelV4StreamPart,
+  SharedV4ProviderOptions,
 } from '@ai-sdk/provider';
 import type { JSONSchema7 } from 'json-schema';
 import type { ImageResponse } from '../schemas/image';
@@ -193,6 +194,7 @@ describe('doGenerate', () => {
       prompt_tokens: number;
       total_tokens: number;
       completion_tokens: number;
+      is_byok?: boolean;
     };
     logprobs?: {
       content:
@@ -274,6 +276,26 @@ describe('doGenerate', () => {
         completion_tokens: 5,
       },
     });
+  });
+
+  it.each([
+    true,
+    false,
+  ])('should forward is_byok: %s to providerMetadata usage', async (isByok) => {
+    prepareJsonResponse({
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 20,
+        total_tokens: 30,
+        is_byok: isByok,
+      },
+    });
+
+    const { providerMetadata } = await model.doGenerate({
+      prompt: TEST_PROMPT,
+    });
+
+    expect(providerMetadata?.openrouter?.usage).toMatchObject({ isByok });
   });
 
   it('should extract logprobs', async () => {
@@ -587,6 +609,34 @@ describe('doGenerate', () => {
         toolName: 'get_weather',
       }),
     );
+  });
+
+  it('should keep the error finishReason when tool calls are present in doGenerate', async () => {
+    prepareJsonResponse({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_err_001',
+          type: 'function',
+          function: {
+            name: 'get_weather',
+            arguments: '{"city":"Tokyo"}',
+          },
+        },
+      ],
+      finish_reason: 'error',
+    });
+
+    const result = await model.doGenerate({
+      prompt: TEST_PROMPT,
+    });
+
+    // An upstream error is not a completed tool-call turn, so it must not be
+    // rewritten to 'tool-calls' the way unknown finish reasons are.
+    expect(result.finishReason).toStrictEqual({
+      unified: 'error',
+      raw: 'error',
+    });
   });
 
   it('should infer tool-calls finishReason when finish_reason is null and tool calls are present in doGenerate (#166)', async () => {
@@ -932,6 +982,124 @@ describe('doGenerate', () => {
     expect(tools).toHaveLength(2);
     expect(tools[0]).toHaveProperty('eager_input_streaming', true);
     expect(tools[1]).not.toHaveProperty('eager_input_streaming');
+  });
+
+  it.each([
+    true,
+    false,
+  ])('should forward tool.strict (%s) into function definition', async (strict) => {
+    prepareJsonResponse({ content: '' });
+
+    await model.doGenerate({
+      prompt: TEST_PROMPT,
+      tools: [
+        {
+          type: 'function',
+          name: 'test-tool',
+          description: 'Test tool',
+          inputSchema: {
+            type: 'object',
+            properties: { value: { type: 'string' } },
+            required: ['value'],
+            additionalProperties: false,
+          },
+          strict,
+        },
+      ],
+    });
+
+    const body = (await server.calls[0]!.requestBodyJson) as Record<
+      string,
+      unknown
+    >;
+    const tools = body.tools as Array<{
+      type: string;
+      function: Record<string, unknown>;
+    }>;
+    expect(tools[0]!.function).toHaveProperty('strict', strict);
+  });
+
+  it('should pass cache_control from tool providerOptions to request body', async () => {
+    prepareJsonResponse({ content: '' });
+
+    await model.doGenerate({
+      prompt: TEST_PROMPT,
+      tools: [
+        {
+          type: 'function',
+          name: 'get-weather',
+          description: 'Get the weather',
+          inputSchema: {
+            type: 'object',
+            properties: { location: { type: 'string' } },
+            required: ['location'],
+            additionalProperties: false,
+            $schema: 'http://json-schema.org/draft-07/schema#',
+          },
+          providerOptions: {
+            openrouter: {
+              cache_control: { type: 'ephemeral' },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(await server.calls[0]!.requestBodyJson).toStrictEqual({
+      model: 'anthropic/claude-3.5-sonnet',
+      messages: [{ role: 'user', content: 'Hello' }],
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'get-weather',
+            description: 'Get the weather',
+            parameters: {
+              type: 'object',
+              properties: { location: { type: 'string' } },
+              required: ['location'],
+              additionalProperties: false,
+              $schema: 'http://json-schema.org/draft-07/schema#',
+            },
+          },
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+    });
+  });
+
+  it('should accept cacheControl from the anthropic providerOptions namespace too', async () => {
+    prepareJsonResponse({ content: '' });
+
+    await model.doGenerate({
+      prompt: TEST_PROMPT,
+      tools: [
+        {
+          type: 'function',
+          name: 'get-weather',
+          description: 'Get the weather',
+          inputSchema: {
+            type: 'object',
+            properties: { location: { type: 'string' } },
+            required: ['location'],
+            additionalProperties: false,
+            $schema: 'http://json-schema.org/draft-07/schema#',
+          },
+          providerOptions: {
+            anthropic: {
+              cacheControl: { type: 'ephemeral' },
+            },
+          },
+        },
+      ],
+    });
+
+    const body = (await server.calls[0]!.requestBodyJson) as Record<
+      string,
+      unknown
+    >;
+    const tools = body.tools as Array<Record<string, unknown>>;
+    expect(tools[0]).toHaveProperty('cache_control', { type: 'ephemeral' });
   });
 
   it('should send both response_format and tools when both are present', async () => {
@@ -1298,6 +1466,32 @@ describe('doGenerate', () => {
     ]);
   });
 
+  it('should pass a multi-megabyte generated image', async () => {
+    // A multi-megabyte payload, as returned for a generated image.
+    const base64 = 'A'.repeat(2_000_000);
+    prepareJsonResponse({
+      content: '',
+      images: [
+        {
+          type: 'image_url',
+          image_url: { url: `data:image/jpeg;base64,${base64}` },
+        },
+      ],
+    });
+
+    const result = await model.doGenerate({
+      prompt: TEST_PROMPT,
+    });
+
+    expect(result.content).toStrictEqual([
+      {
+        type: 'file',
+        mediaType: 'image/jpeg',
+        data: { type: 'data', data: base64 },
+      },
+    ]);
+  });
+
   it('should generate unique toolCallIds when provider returns duplicate IDs', async () => {
     prepareJsonResponse({
       content: '',
@@ -1445,6 +1639,7 @@ describe('doStream', () => {
       cost_details?: {
         upstream_inference_cost: number;
       };
+      is_byok?: boolean;
     };
     logprobs?: {
       content:
@@ -1666,6 +1861,31 @@ describe('doStream', () => {
       upstreamInferenceCost: 0.0036,
     });
     expect(openrouterUsage?.cost).toBe(0.0042);
+  });
+
+  it.each([
+    true,
+    false,
+  ])('should forward is_byok: %s to finish metadata', async (isByok) => {
+    prepareStreamResponse({
+      content: ['Hello'],
+      usage: {
+        prompt_tokens: 5,
+        total_tokens: 15,
+        completion_tokens: 10,
+        is_byok: isByok,
+      },
+    });
+
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT });
+    const elements = (await convertReadableStreamToArray(
+      stream,
+    )) as LanguageModelV4StreamPart[];
+    const finishChunk = elements.find((chunk) => chunk.type === 'finish');
+
+    expect(finishChunk?.providerMetadata?.openrouter?.usage).toMatchObject({
+      isByok,
+    });
   });
 
   it('should prioritize reasoning_details over reasoning when both are present in streaming', async () => {
@@ -1896,6 +2116,40 @@ describe('doStream', () => {
         }),
       }),
     );
+  });
+
+  it('does not add undefined signature/format keys to accumulated reasoning_details (#540)', async () => {
+    server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+      type: 'stream-chunks',
+      chunks: [
+        `data: {"id":"chatcmpl-540","object":"chat.completion.chunk","created":1711357598,"model":"z-ai/glm-5.3-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":"think"}]},"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-540","object":"chat.completion.chunk","created":1711357598,"model":"z-ai/glm-5.3-flash","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":" more"}]},"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-540","object":"chat.completion.chunk","created":1711357598,"model":"z-ai/glm-5.3-flash","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-540","object":"chat.completion.chunk","created":1711357598,"model":"z-ai/glm-5.3-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n`,
+        `data: {"id":"chatcmpl-540","object":"chat.completion.chunk","created":1711357598,"model":"z-ai/glm-5.3-flash","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}\n\n`,
+        'data: [DONE]\n\n',
+      ],
+    };
+
+    const { stream } = await model.doStream({
+      prompt: TEST_PROMPT,
+    });
+    const elements = await convertReadableStreamToArray(stream);
+
+    const finishEvent = elements.find((el) => el.type === 'finish');
+    const details = (
+      finishEvent?.providerMetadata as
+        | { openrouter?: { reasoning_details?: Record<string, unknown>[] } }
+        | undefined
+    )?.openrouter?.reasoning_details;
+
+    expect(details).toBeDefined();
+    expect(details).toHaveLength(1);
+    const firstDetail = details?.[0];
+    expect(firstDetail).toBeDefined();
+    expect(firstDetail?.text).toBe('think more');
+    expect(Object.hasOwn(firstDetail as object, 'signature')).toBe(false);
+    expect(Object.hasOwn(firstDetail as object, 'format')).toBe(false);
   });
 
   it('should maintain correct reasoning order when content comes after reasoning (issue #7824)', async () => {
@@ -2183,6 +2437,22 @@ describe('doStream', () => {
         delta: '"}',
       },
       {
+        type: 'response-metadata',
+        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
+      },
+      {
+        type: 'response-metadata',
+        modelId: 'gpt-3.5-turbo-0125',
+      },
+      {
+        type: 'response-metadata',
+        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
+      },
+      {
+        type: 'response-metadata',
+        modelId: 'gpt-3.5-turbo-0125',
+      },
+      {
         type: 'tool-input-end',
         id: 'call_O17Uplv4lJvD6DVdIvFFeRMw',
       },
@@ -2196,22 +2466,6 @@ describe('doStream', () => {
             reasoning_details: [],
           },
         },
-      },
-      {
-        type: 'response-metadata',
-        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
-      },
-      {
-        type: 'response-metadata',
-        modelId: 'gpt-3.5-turbo-0125',
-      },
-      {
-        type: 'response-metadata',
-        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
-      },
-      {
-        type: 'response-metadata',
-        modelId: 'gpt-3.5-turbo-0125',
       },
       {
         type: 'finish',
@@ -2303,6 +2557,22 @@ describe('doStream', () => {
         delta: '{"value":"Sparkle Day"}',
       },
       {
+        type: 'response-metadata',
+        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
+      },
+      {
+        type: 'response-metadata',
+        modelId: 'gpt-3.5-turbo-0125',
+      },
+      {
+        type: 'response-metadata',
+        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
+      },
+      {
+        type: 'response-metadata',
+        modelId: 'gpt-3.5-turbo-0125',
+      },
+      {
         type: 'tool-input-end',
         id: 'call_O17Uplv4lJvD6DVdIvFFeRMw',
       },
@@ -2316,22 +2586,6 @@ describe('doStream', () => {
             reasoning_details: [],
           },
         },
-      },
-      {
-        type: 'response-metadata',
-        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
-      },
-      {
-        type: 'response-metadata',
-        modelId: 'gpt-3.5-turbo-0125',
-      },
-      {
-        type: 'response-metadata',
-        id: 'chatcmpl-96aZqmeDpA9IPD6tACY8djkMsJCMP',
-      },
-      {
-        type: 'response-metadata',
-        modelId: 'gpt-3.5-turbo-0125',
       },
       {
         type: 'finish',
@@ -2486,7 +2740,20 @@ describe('doStream', () => {
     expect(toolCallEvent?.toolName).toBe('get_weather');
   });
 
-  it.each([
+  it('should keep the error finishReason when tool calls are present in streaming', async () => {
+    server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+      type: 'stream-chunks',
+      chunks: [
+        `data: {"id":"chatcmpl-err","object":"chat.completion.chunk","created":1711357598,"model":"some-model",` +
+          `"system_fingerprint":"fp_err","choices":[{"index":0,"delta":{"role":"assistant","content":null,` +
+          `"tool_calls":[{"index":0,"id":"call_err_001","type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Tokyo\\"}"}}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-err","object":"chat.completion.chunk","created":1711357598,"model":"some-model",` +
+          `"system_fingerprint":"fp_err","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"error"}]}\n\n`,
+        `data: {"id":"chatcmpl-err","object":"chat.completion.chunk","created":1711357598,"model":"some-model",` +
+          `"system_fingerprint":"fp_err","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":25,"total_tokens":125}}\n\n`,
+
+it.each([
     ['empty', ''],
     ['partial', '{"scope":'],
   ])('should report an error when the stream ends before %s tool call arguments are complete (#558)', async (_label, toolArguments) => {
@@ -2536,11 +2803,41 @@ describe('doStream', () => {
           `"finish_reason":null}]}\n\n`,
         `data: {"id":"chatcmpl-noargs","object":"chat.completion.chunk","created":1711357598,"model":"test/model",` +
           `"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n`,
+
         'data: [DONE]\n\n',
       ],
     };
 
-    const { stream } = await model.doStream({ prompt: TEST_PROMPT });
+    const { stream } = await model.doStream({
+      tools: [
+        {
+          type: 'function',
+          name: 'get_weather',
+          inputSchema: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+            additionalProperties: false,
+            $schema: 'http://json-schema.org/draft-07/schema#',
+          },
+        },
+      ],
+      prompt: TEST_PROMPT,
+    });
+
+    const elements = await convertReadableStreamToArray(stream);
+
+    const finishEvent = elements.find(
+      (el): el is LanguageModelV4StreamPart & { type: 'finish' } =>
+        el.type === 'finish',
+    );
+
+    expect(finishEvent?.finishReason).toStrictEqual({
+      unified: 'error',
+      raw: 'error',
+    });
+
+const { stream } = await model.doStream({ prompt: TEST_PROMPT });
     const elements = await convertReadableStreamToArray(stream);
 
     expect(elements.some((el) => el.type === 'error')).toBe(false);
@@ -2587,6 +2884,7 @@ describe('doStream', () => {
     expect(InvalidResponseDataError.isInstance(errorEvents[0]?.error)).toBe(
       false,
     );
+
   });
 
   it('should keep finishReason as other when finish_reason is null and no tool calls are present in streaming (#166)', async () => {
@@ -3775,6 +4073,79 @@ describe('doStream', () => {
     expect(reasoningEnd?.providerMetadata).toBeDefined();
   });
 
+  it('should keep separately signed reasoning.text blocks as separate details (issue #582)', async () => {
+    // Two signed thinking blocks in one answer. Both repeat `index: 0`, so
+    // the split must be driven by the signature, not the index.
+    // The real trace in #582 used index 0 then 1; 0/0 is the stricter case.
+    server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+      type: 'stream-chunks',
+      chunks: [
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{` +
+          `"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":"First","index":0,"format":"anthropic-claude-v1"}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{` +
+          `"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":" block.","index":0,"format":"anthropic-claude-v1"}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{` +
+          `"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":"","index":0,"format":"anthropic-claude-v1","signature":"sig-A"}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{` +
+          `"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":"Second","index":0,"format":"anthropic-claude-v1"}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{` +
+          `"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":" block.","index":0,"format":"anthropic-claude-v1"}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{` +
+          `"reasoning_details":[{"type":"${ReasoningDetailType.Text}","text":"","index":0,"format":"anthropic-claude-v1","signature":"sig-B"}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-two-blocks","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-sonnet-4.6",` +
+          `"system_fingerprint":"fp_test","choices":[{"index":0,"delta":{},` +
+          `"logprobs":null,"finish_reason":"stop"}]}\n\n`,
+        'data: [DONE]\n\n',
+      ],
+    };
+
+    const { stream } = await model.doStream({
+      prompt: TEST_PROMPT,
+    });
+
+    const elements = await convertReadableStreamToArray(stream);
+
+    const finishEvent = elements.find(
+      (el): el is Extract<LanguageModelV4StreamPart, { type: 'finish' }> =>
+        el.type === 'finish',
+    );
+
+    const finishReasoningDetails = (
+      finishEvent?.providerMetadata?.openrouter as {
+        reasoning_details: ReasoningDetailUnion[];
+      }
+    )?.reasoning_details;
+
+    expect(finishReasoningDetails).toEqual([
+      {
+        type: ReasoningDetailType.Text,
+        text: 'First block.',
+        index: 0,
+        format: 'anthropic-claude-v1',
+        signature: 'sig-A',
+      },
+      {
+        type: ReasoningDetailType.Text,
+        text: 'Second block.',
+        index: 0,
+        format: 'anthropic-claude-v1',
+        signature: 'sig-B',
+      },
+    ]);
+  });
+
   it('should accumulate multiple late reasoning_details after text without creating duplicate blocks', async () => {
     // Edge case: API sends MULTIPLE reasoning_details chunks after text
     // (e.g. encrypted blob + signature-only + another text fragment).
@@ -4843,7 +5214,7 @@ describe('includeRawChunks', () => {
       type: 'tool-call',
       toolCallId: 'functions.send:0',
       toolName: 'send',
-      input: '{"hello":"world"}',
+      input: '{"hello":"world"} ',
     });
   });
 
@@ -4903,13 +5274,55 @@ describe('includeRawChunks', () => {
       'tool-call',
     ]);
 
-    // The tool-call should have coerced the invalid JSON to '{}'
+    // The tool-call should forward the invalid JSON as streamed so the AI
+    // SDK can report it or run experimental_repairToolCall
     const toolCall = toolEvents.find((e) => e.type === 'tool-call');
     expect(toolCall).toMatchObject({
       type: 'tool-call',
       toolCallId: 'call_flush_001',
       toolName: 'search',
-      input: '{}',
+      input: '{"q"',
+    });
+  });
+
+  it('should forward complete-but-invalid tool arguments to tool-call instead of coercing to {}', async () => {
+    server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+      type: 'stream-chunks',
+      chunks: [
+        // Tool call starts with empty arguments
+        `data: {"id":"chatcmpl-invalid","object":"chat.completion.chunk","created":1711357598,"model":"gpt-4.1",` +
+          `"system_fingerprint":"fp_inv","choices":[{"index":0,"delta":{"role":"assistant","content":null,` +
+          `"tool_calls":[{"index":0,"id":"call_inv_001","type":"function","function":{"name":"update_field","arguments":""}}]},` +
+          `"logprobs":null,"finish_reason":null}]}\n\n`,
+        // Arguments stream in two chunks forming a complete object plus a stray "}"
+        `data: {"id":"chatcmpl-invalid","object":"chat.completion.chunk","created":1711357598,"model":"gpt-4.1",` +
+          `"system_fingerprint":"fp_inv","choices":[{"index":0,"delta":{` +
+          `"tool_calls":[{"index":0,"function":{"arguments":"{\\"page_index\\":0,"}}]},"logprobs":null,"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-invalid","object":"chat.completion.chunk","created":1711357598,"model":"gpt-4.1",` +
+          `"system_fingerprint":"fp_inv","choices":[{"index":0,"delta":{` +
+          `"tool_calls":[{"index":0,"function":{"arguments":"\\"field_id\\":\\"q1\\"}}"}}]},"logprobs":null,"finish_reason":null}]}\n\n`,
+        // Stream finishes normally with tool_calls
+        `data: {"id":"chatcmpl-invalid","object":"chat.completion.chunk","created":1711357598,"model":"gpt-4.1",` +
+          `"system_fingerprint":"fp_inv","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls"}]}\n\n`,
+        `data: {"id":"chatcmpl-invalid","object":"chat.completion.chunk","created":1711357598,"model":"gpt-4.1",` +
+          `"system_fingerprint":"fp_inv","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n`,
+        'data: [DONE]\n\n',
+      ],
+    };
+
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT });
+
+    const elements = await convertReadableStreamToArray(stream);
+
+    // The tool-call must carry the arguments as streamed — including the
+    // stray trailing "}" — so the AI SDK can report InvalidToolInputError or
+    // run experimental_repairToolCall instead of seeing a silent '{}'.
+    const toolCall = elements.find((el) => el.type === 'tool-call');
+    expect(toolCall).toMatchObject({
+      type: 'tool-call',
+      toolCallId: 'call_inv_001',
+      toolName: 'update_field',
+      input: '{"page_index":0,"field_id":"q1"}}',
     });
   });
 
@@ -5246,6 +5659,590 @@ describe('includeRawChunks', () => {
     expect(toolInputDeltas.at(0)).toMatchObject({ delta: '{"city":"Berlin"}' });
   });
 
+  describe('streamed tool-call finalization (#574)', () => {
+    type ArgumentDelta = { index: number; arguments: string };
+
+    const chunk = (delta: string, finishReason: string | null = null) =>
+      `data: {"id":"chatcmpl-574","object":"chat.completion.chunk","created":1711357598,"model":"anthropic/claude-haiku-5.5",` +
+      `"choices":[{"index":0,"delta":${delta},"finish_reason":${JSON.stringify(finishReason)}}]}\n\n`;
+
+    const toolCallStart = (index: number, name: string, args = '') =>
+      chunk(
+        `{"role":"assistant","content":null,"tool_calls":[{"index":${index},"id":"call_574_${index}","type":"function","function":{"name":"${name}","arguments":${JSON.stringify(args)}}}]}`,
+      );
+
+    const argumentChunk = ({ index, arguments: args }: ArgumentDelta) =>
+      chunk(
+        `{"tool_calls":[{"index":${index},"function":{"arguments":${JSON.stringify(args)}}}]}`,
+      );
+
+    const streamChunks = ({
+      starts,
+      deltas,
+      finishReason = 'tool_calls',
+    }: {
+      starts: Array<{ index: number; name: string; args?: string }>;
+      deltas: ArgumentDelta[];
+      finishReason?: string | null;
+    }) => [
+      ...starts.map(({ index, name, args }) =>
+        toolCallStart(index, name, args),
+      ),
+      ...deltas.map(argumentChunk),
+      ...(finishReason != null ? [chunk('{}', finishReason)] : []),
+      'data: [DONE]\n\n',
+    ];
+
+    const streamToolEvents = async (chunks: string[]) => {
+      server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+        type: 'stream-chunks',
+        chunks,
+      };
+      const { stream } = await model.doStream({ prompt: TEST_PROMPT });
+      const elements = await convertReadableStreamToArray(stream);
+      return {
+        elements,
+        toolEvents: elements.filter((el) => el.type.startsWith('tool-')),
+        toolCalls: elements.filter(
+          (el): el is LanguageModelV4StreamPart & { type: 'tool-call' } =>
+            el.type === 'tool-call',
+        ),
+      };
+    };
+
+    // Every tool call is emitted exactly once, and nothing for that tool
+    // call follows its `tool-call` event.
+    const expectFinalizedOnce = (
+      toolEvents: LanguageModelV4StreamPart[],
+      toolCallIds: string[],
+    ) => {
+      for (const id of toolCallIds) {
+        const own = toolEvents.filter(
+          (el) =>
+            ('id' in el && el.id === id) ||
+            (el.type === 'tool-call' && el.toolCallId === id),
+        );
+        expect(own.filter((el) => el.type === 'tool-call')).toHaveLength(1);
+        expect(own.at(-1)?.type).toBe('tool-call');
+        expect(own.at(-2)?.type).toBe('tool-input-end');
+      }
+    };
+
+    it('should not emit a truncated tool call when a valid JSON prefix is followed by more fragments', async () => {
+      const fragments = ['{"a":[1]}', '</a>\n<b>', '[2]}'];
+      const { toolEvents, toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write' }],
+          deltas: fragments.map((args) => ({ index: 0, arguments: args })),
+        }),
+      );
+
+      expect(toolEvents.map((el) => el.type)).toStrictEqual([
+        'tool-input-start',
+        'tool-input-delta',
+        'tool-input-delta',
+        'tool-input-delta',
+        'tool-input-end',
+        'tool-call',
+      ]);
+      // The full (invalid) arguments are forwarded so the AI SDK can report
+      // them or run experimental_repairToolCall.
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0]).toMatchObject({
+        toolCallId: 'call_574_0',
+        toolName: 'write',
+        input: fragments.join(''),
+      });
+    });
+
+    it('should finalize multi-chunk arguments once, ignoring braces in strings', async () => {
+      const fragments = ['{"text":"a}', '\\"]{', '"', '}', ' '];
+      const { toolEvents, toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write' }],
+          deltas: fragments.map((args) => ({ index: 0, arguments: args })),
+        }),
+      );
+
+      expect(toolEvents.map((el) => el.type)).toStrictEqual([
+        'tool-input-start',
+        'tool-input-delta',
+        'tool-input-delta',
+        'tool-input-delta',
+        'tool-input-delta',
+        'tool-input-delta',
+        'tool-input-end',
+        'tool-call',
+      ]);
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0]).toMatchObject({
+        toolCallId: 'call_574_0',
+        input: '{"text":"a}\\"]{"} ',
+      });
+    });
+
+    it('should finalize arguments sent in a single chunk', async () => {
+      const { toolEvents, toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write', args: '{"a":1}' }],
+          deltas: [],
+        }),
+      );
+
+      expect(toolEvents.map((el) => el.type)).toStrictEqual([
+        'tool-input-start',
+        'tool-input-delta',
+        'tool-input-end',
+        'tool-call',
+      ]);
+      expect(toolCalls[0]).toMatchObject({
+        toolCallId: 'call_574_0',
+        input: '{"a":1}',
+      });
+    });
+
+    it('should stream single-chunk arguments immediately but finalize them at the end', async () => {
+      const { elements } = await streamToolEvents([
+        toolCallStart(0, 'write', '{"a":1}'),
+        chunk('{"content":"after"}'),
+        chunk('{}', 'tool_calls'),
+        'data: [DONE]\n\n',
+      ]);
+
+      const types = elements
+        .map((el) => el.type)
+        .filter((type) => type.startsWith('tool-') || type === 'text-delta');
+      expect(types).toStrictEqual([
+        'tool-input-start',
+        'tool-input-delta',
+        'text-delta',
+        'tool-input-end',
+        'tool-call',
+      ]);
+    });
+
+    it('should finalize interleaved parallel tool calls once each with their full arguments', async () => {
+      const { toolEvents, toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [
+            { index: 0, name: 'first' },
+            { index: 1, name: 'second' },
+          ],
+          deltas: [
+            { index: 0, arguments: '{"x":1}' },
+            { index: 1, arguments: '{"y":' },
+            { index: 0, arguments: ' ' },
+            { index: 1, arguments: '2}' },
+          ],
+        }),
+      );
+
+      expectFinalizedOnce(toolEvents, ['call_574_0', 'call_574_1']);
+      expect(toolCalls).toHaveLength(2);
+      expect(toolCalls[0]).toMatchObject({
+        toolCallId: 'call_574_0',
+        toolName: 'first',
+        input: '{"x":1} ',
+      });
+      expect(toolCalls[1]).toMatchObject({
+        toolCallId: 'call_574_1',
+        toolName: 'second',
+        input: '{"y":2}',
+      });
+      // reasoning_details are attached only to the first tool call.
+      expect(toolCalls[0]?.providerMetadata).toBeDefined();
+      expect(toolCalls[1]?.providerMetadata).toBeUndefined();
+    });
+
+    it('should still emit every tool call exactly once when the stream ends without a finish_reason', async () => {
+      const { elements, toolEvents, toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [
+            { index: 0, name: 'first', args: '{"x":1}' },
+            { index: 1, name: 'second' },
+          ],
+          deltas: [
+            { index: 1, arguments: '{"y":' },
+            { index: 1, arguments: '2}' },
+          ],
+          finishReason: null,
+        }),
+      );
+
+      expectFinalizedOnce(toolEvents, ['call_574_0', 'call_574_1']);
+      expect(toolCalls.map((el) => el.input)).toStrictEqual([
+        '{"x":1}',
+        '{"y":2}',
+      ]);
+      expect(elements.find((el) => el.type === 'finish')).toMatchObject({
+        finishReason: { unified: 'tool-calls' },
+      });
+    });
+
+    it("should forward invalid arguments when the finish reason is 'stop'", async () => {
+      const { toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write' }],
+          deltas: [
+            { index: 0, arguments: '{"a":1}}' },
+            { index: 0, arguments: ', "b":2}' },
+          ],
+          finishReason: 'stop',
+        }),
+      );
+
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0]).toMatchObject({ input: '{"a":1}}, "b":2}' });
+    });
+
+    it("should not emit truncated arguments when the finish reason is 'length'", async () => {
+      const { toolEvents } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write' }],
+          deltas: [{ index: 0, arguments: '{"text":"unfinish' }],
+          finishReason: 'length',
+        }),
+      );
+
+      expect(toolEvents.some((el) => el.type === 'tool-call')).toBe(false);
+    });
+
+    it("should close the input of dropped tool calls on 'length' with tool-input-end", async () => {
+      const { toolEvents } = await streamToolEvents(
+        streamChunks({
+          starts: [
+            { index: 0, name: 'complete', args: '{"a":1}' },
+            { index: 1, name: 'truncated' },
+          ],
+          deltas: [{ index: 1, arguments: '{"text":"unfinish' }],
+          finishReason: 'length',
+        }),
+      );
+
+      expect(
+        toolEvents.map((el) => [
+          el.type,
+          'id' in el ? el.id : 'toolCallId' in el ? el.toolCallId : undefined,
+        ]),
+      ).toStrictEqual([
+        ['tool-input-start', 'call_574_0'],
+        ['tool-input-delta', 'call_574_0'],
+        ['tool-input-start', 'call_574_1'],
+        ['tool-input-delta', 'call_574_1'],
+        ['tool-input-end', 'call_574_0'],
+        ['tool-call', 'call_574_0'],
+        ['tool-input-end', 'call_574_1'],
+      ]);
+    });
+
+    describe('tool call deltas without an index', () => {
+      const noIndexDelta = (toolCall: {
+        id?: string;
+        name?: string;
+        arguments: string;
+      }) =>
+        chunk(
+          JSON.stringify({
+            tool_calls: [
+              {
+                ...(toolCall.id != null ? { id: toolCall.id } : {}),
+                type: 'function',
+                function: {
+                  ...(toolCall.name != null ? { name: toolCall.name } : {}),
+                  arguments: toolCall.arguments,
+                },
+              },
+            ],
+          }),
+        );
+
+      it('should emit a single-chunk tool call', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'first', arguments: '{"x":1}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expect(toolEvents.map((el) => el.type)).toStrictEqual([
+          'tool-input-start',
+          'tool-input-delta',
+          'tool-input-end',
+          'tool-call',
+        ]);
+        expect(toolCalls[0]).toMatchObject({
+          toolCallId: 'call_a',
+          toolName: 'first',
+          input: '{"x":1}',
+        });
+      });
+
+      it('should emit two single-chunk tool calls separately', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'first', arguments: '{"x":1}' }),
+          noIndexDelta({ id: 'call_b', name: 'second', arguments: '{"y":2}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expectFinalizedOnce(toolEvents, ['call_a', 'call_b']);
+        expect(
+          toolCalls.map(({ toolCallId, toolName, input }) => ({
+            toolCallId,
+            toolName,
+            input,
+          })),
+        ).toStrictEqual([
+          { toolCallId: 'call_a', toolName: 'first', input: '{"x":1}' },
+          { toolCallId: 'call_b', toolName: 'second', input: '{"y":2}' },
+        ]);
+      });
+
+      it('should append continuation deltas to the most recent tool call', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'first', arguments: '' }),
+          noIndexDelta({ arguments: '{"x":' }),
+          noIndexDelta({ arguments: '1}' }),
+          noIndexDelta({ id: 'call_b', name: 'second', arguments: '{"y"' }),
+          // Some providers repeat the id on every chunk.
+          noIndexDelta({ id: 'call_b', arguments: ':2}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expectFinalizedOnce(toolEvents, ['call_a', 'call_b']);
+        expect(toolCalls.map((el) => el.input)).toStrictEqual([
+          '{"x":1}',
+          '{"y":2}',
+        ]);
+      });
+
+      it('should continue the tool call when a continuation repeats its name', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'write', arguments: '{"x":' }),
+          noIndexDelta({ name: 'write', arguments: '1}' }),
+          noIndexDelta({ name: 'read', arguments: '{"y":2}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expect(
+          toolCalls.map(({ toolName, input }) => ({ toolName, input })),
+        ).toStrictEqual([
+          { toolName: 'write', input: '{"x":1}' },
+          { toolName: 'read', input: '{"y":2}' },
+        ]);
+        expectFinalizedOnce(
+          toolEvents,
+          toolCalls.map((el) => el.toolCallId),
+        );
+      });
+
+      it('should bind an indexed continuation to a tool call started without an index', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'write', arguments: '{"x":' }),
+          argumentChunk({ index: 0, arguments: '1}' }),
+          toolCallStart(1, 'read', '{"y":2}'),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expectFinalizedOnce(toolEvents, ['call_a', 'call_574_1']);
+        expect(
+          toolCalls.map(({ toolCallId, input }) => ({ toolCallId, input })),
+        ).toStrictEqual([
+          { toolCallId: 'call_a', input: '{"x":1}' },
+          { toolCallId: 'call_574_1', input: '{"y":2}' },
+        ]);
+      });
+    });
+
+    it('should not merge complete same-name tool calls across index boundaries', async () => {
+      const idlessDelta = (index: number | undefined, args: string) =>
+        chunk(
+          JSON.stringify({
+            tool_calls: [
+              {
+                ...(index != null ? { index } : {}),
+                type: 'function',
+                function: { name: 'write', arguments: args },
+              },
+            ],
+          }),
+        );
+
+      for (const order of [
+        [undefined, 0],
+        [0, undefined],
+      ] as const) {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          idlessDelta(order[0], '{"a":1}'),
+          idlessDelta(order[1], '{"b":2}'),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expect(toolCalls.map((el) => el.input)).toStrictEqual([
+          '{"a":1}',
+          '{"b":2}',
+        ]);
+        expectFinalizedOnce(
+          toolEvents,
+          toolCalls.map((el) => el.toolCallId),
+        );
+      }
+    });
+
+    it('should continue a complete same-name tool call for whitespace, resends, and long streams', async () => {
+      const idlessDelta = (args: string) =>
+        chunk(
+          JSON.stringify({
+            tool_calls: [
+              {
+                type: 'function',
+                function: { name: 'write', arguments: args },
+              },
+            ],
+          }),
+        );
+
+      const { toolCalls } = await streamToolEvents([
+        idlessDelta('{"a":1}'),
+        idlessDelta(' '),
+        idlessDelta('{"a":1}'),
+        chunk('{}', 'tool_calls'),
+        'data: [DONE]\n\n',
+      ]);
+      // Trailing whitespace continues the call and the identical resend is
+      // ignored, so there is a single call with the original arguments.
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0]).toMatchObject({
+        toolName: 'write',
+        input: '{"a":1} ',
+      });
+
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        const deltaCount = 1000;
+        const { toolCalls: longCalls } = await streamToolEvents([
+          idlessDelta('{"text":"'),
+          ...Array.from({ length: deltaCount }, () => idlessDelta('abcdefgh')),
+          idlessDelta('"}'),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+        expect(longCalls).toHaveLength(1);
+        const argumentParses = parseSpy.mock.calls
+          .map(([text]) => text)
+          .filter((text) => text.startsWith('{"text"'));
+        expect(argumentParses.length).toBeLessThanOrEqual(1);
+      } finally {
+        parseSpy.mockRestore();
+      }
+    });
+
+    it('should start a new tool call when a different id reuses an index', async () => {
+      const { toolEvents, toolCalls } = await streamToolEvents([
+        chunk(
+          '{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"first","arguments":"{\\"x\\":1}"}}]}',
+        ),
+        chunk(
+          '{"tool_calls":[{"index":0,"id":"call_b","type":"function","function":{"name":"second","arguments":"{\\"y\\":"}}]}',
+        ),
+        // Continuation without an id goes to the tool call now at index 0.
+        argumentChunk({ index: 0, arguments: '2}' }),
+        chunk('{}', 'tool_calls'),
+        'data: [DONE]\n\n',
+      ]);
+
+      expectFinalizedOnce(toolEvents, ['call_a', 'call_b']);
+      expect(
+        toolCalls.map(({ toolCallId, toolName, input }) => ({
+          toolCallId,
+          toolName,
+          input,
+        })),
+      ).toStrictEqual([
+        { toolCallId: 'call_a', toolName: 'first', input: '{"x":1}' },
+        { toolCallId: 'call_b', toolName: 'second', input: '{"y":2}' },
+      ]);
+    });
+
+    it('should continue the tool call when a delta repeats its id at the same index', async () => {
+      const { toolCalls } = await streamToolEvents([
+        toolCallStart(0, 'write', '{"a":'),
+        chunk(
+          '{"tool_calls":[{"index":0,"id":"call_574_0","function":{"arguments":"1}"}}]}',
+        ),
+        chunk('{}', 'tool_calls'),
+        'data: [DONE]\n\n',
+      ]);
+
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0]).toMatchObject({
+        toolCallId: 'call_574_0',
+        input: '{"a":1}',
+      });
+    });
+
+    it('should ignore an identical resend of already complete arguments', async () => {
+      const { toolEvents, toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write', args: '{"a":1}' }],
+          deltas: [{ index: 0, arguments: '{"a":1}' }],
+        }),
+      );
+
+      expect(toolEvents.map((el) => el.type)).toStrictEqual([
+        'tool-input-start',
+        'tool-input-delta',
+        'tool-input-end',
+        'tool-call',
+      ]);
+      expect(toolCalls[0]).toMatchObject({ input: '{"a":1}' });
+    });
+
+    it('should not drop a fragment that merely equals incomplete accumulated arguments', async () => {
+      const { toolCalls } = await streamToolEvents(
+        streamChunks({
+          starts: [{ index: 0, name: 'write' }],
+          deltas: [
+            { index: 0, arguments: '"' },
+            { index: 0, arguments: '"' },
+          ],
+        }),
+      );
+
+      expect(toolCalls[0]).toMatchObject({ input: '""' });
+    });
+
+    it('should not parse the accumulated arguments on every delta', async () => {
+      const deltaCount = 2000;
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        const { toolCalls } = await streamToolEvents(
+          streamChunks({
+            starts: [{ index: 0, name: 'write' }],
+            deltas: [
+              '{"text":"',
+              ...Array.from({ length: deltaCount }, () => 'abcdefgh'),
+              '"}',
+            ].map((args) => ({ index: 0, arguments: args })),
+          }),
+        );
+
+        expect(toolCalls[0]).toMatchObject({
+          input: `{"text":"${'abcdefgh'.repeat(deltaCount)}"}`,
+        });
+        const argumentParses = parseSpy.mock.calls
+          .map(([text]) => text)
+          .filter((text) => text.startsWith('{"text"'));
+        expect(argumentParses.length).toBeLessThanOrEqual(1);
+      } finally {
+        parseSpy.mockRestore();
+      }
+    });
+  });
+
   it('should accumulate correct tool-call input across many chunks (5+ deltas)', async () => {
     server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
       type: 'stream-chunks',
@@ -5407,12 +6404,12 @@ describe('includeRawChunks', () => {
       'tool-call',
     ]);
 
-    // Both should have coerced input to '{}'
+    // Both should forward the invalid JSON as streamed
     expect(tool0Events.find((e) => e.type === 'tool-call')).toMatchObject({
-      input: '{}',
+      input: '{"x',
     });
     expect(tool1Events.find((e) => e.type === 'tool-call')).toMatchObject({
-      input: '{}',
+      input: '{"y',
     });
   });
 
@@ -5498,9 +6495,9 @@ describe('includeRawChunks', () => {
       'tool-input-end',
       'tool-call',
     ]);
-    // Slow tool had invalid JSON → coerced to '{}'
+    // Slow tool's invalid JSON is forwarded as streamed
     expect(tool1Events.find((e) => e.type === 'tool-call')).toMatchObject({
-      input: '{}',
+      input: '{"b"',
     });
   });
 
@@ -6075,9 +7072,9 @@ describe('includeRawChunks', () => {
       'tool-call',
     ]);
 
-    // Invalid JSON coerced to '{}'
+    // Invalid JSON is forwarded as streamed
     expect(toolEvents.find((e) => e.type === 'tool-call')).toMatchObject({
-      input: '{}',
+      input: '{"z"',
     });
 
     // Finish reason should be overridden to tool-calls
@@ -6203,4 +7200,226 @@ describe('includeRawChunks', () => {
     expect(rawChunks.length).toBe(1);
     expect(errorChunks.length).toBe(1);
   });
+});
+
+describe('reasoning call option', () => {
+  const server = createTestServer({
+    'https://openrouter.ai/api/v1/chat/completions': {
+      response: {
+        type: 'json-value',
+        body: {
+          id: 'chatcmpl-test',
+          object: 'chat.completion',
+          created: 1711115037,
+          model: 'anthropic/claude-3.5-sonnet',
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: 'Hello!' },
+              finish_reason: 'stop',
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  beforeAll(() => server.server.start());
+  afterEach(() => server.server.reset());
+  afterAll(() => server.server.stop());
+
+  it('maps call-level reasoning to reasoning.effort, keeping model-level exclude', async () => {
+    await provider
+      .chat('anthropic/claude-3.5-sonnet', {
+        reasoning: { effort: 'high', exclude: true },
+      })
+      .doGenerate({ prompt: TEST_PROMPT, reasoning: 'medium' });
+
+    expect(await server.calls[0]!.requestBodyJson).toStrictEqual({
+      model: 'anthropic/claude-3.5-sonnet',
+      messages: [{ role: 'user', content: 'Hello' }],
+      reasoning: { exclude: true, effort: 'medium' },
+    });
+  });
+});
+
+describe('provider routing merge', () => {
+  const server = createTestServer({
+    'https://openrouter.ai/api/v1/chat/completions': {
+      response: {
+        type: 'json-value',
+        body: {
+          id: 'chatcmpl-provider-merge',
+          object: 'chat.completion',
+          created: 1711115037,
+          model: 'anthropic/claude-3.5-sonnet',
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: 'Hello!' },
+              finish_reason: 'stop',
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  beforeAll(() => server.server.start());
+  afterEach(() => server.server.reset());
+  afterAll(() => server.server.stop());
+
+  function useStreamResponse() {
+    server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+      type: 'stream-chunks',
+      chunks: [
+        `data: {"id":"chatcmpl-provider-merge","object":"chat.completion.chunk","created":1711115037,"model":"anthropic/claude-3.5-sonnet","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"},"finish_reason":null}]}\n\n`,
+        `data: {"id":"chatcmpl-provider-merge","object":"chat.completion.chunk","created":1711115037,"model":"anthropic/claude-3.5-sonnet","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n`,
+        'data: [DONE]\n\n',
+      ],
+    };
+  }
+
+  const settingsProvider = {
+    order: ['google'],
+    allow_fallbacks: false,
+    sort: 'price' as const,
+  };
+
+  for (const mode of ['doGenerate', 'doStream'] as const) {
+    async function call(
+      model: ReturnType<typeof provider.chat>,
+      providerOptions?: SharedV4ProviderOptions,
+    ) {
+      if (mode === 'doStream') {
+        useStreamResponse();
+        const { stream } = await model.doStream({
+          prompt: TEST_PROMPT,
+          providerOptions,
+        });
+        await convertReadableStreamToArray(stream);
+      } else {
+        await model.doGenerate({
+          prompt: TEST_PROMPT,
+          providerOptions,
+        });
+      }
+      return (await server.calls[0]!.requestBodyJson) as Record<
+        string,
+        unknown
+      >;
+    }
+
+    describe(mode, () => {
+      it('shallow merges runtime provider over settings.provider', async () => {
+        const body = await call(
+          provider.chat('anthropic/claude-3.5-sonnet', {
+            provider: settingsProvider,
+          }),
+          { openrouter: { provider: { order: ['anthropic'] } } },
+        );
+
+        expect(body.provider).toStrictEqual({
+          order: ['anthropic'],
+          allow_fallbacks: false,
+          sort: 'price',
+        });
+      });
+
+      it('merges in precedence order settings < config.extraBody < settings.extraBody < runtime', async () => {
+        const customProvider = createOpenRouter({
+          apiKey: 'test-api-key',
+          extraBody: {
+            provider: { sort: 'latency', require_parameters: true },
+          },
+        });
+
+        const body = await call(
+          customProvider.chat('anthropic/claude-3.5-sonnet', {
+            provider: settingsProvider,
+            extraBody: {
+              provider: { require_parameters: false, data_collection: 'deny' },
+            },
+          }),
+          { openrouter: { provider: { data_collection: 'allow' } } },
+        );
+
+        expect(body.provider).toStrictEqual({
+          order: ['google'],
+          allow_fallbacks: false,
+          sort: 'latency',
+          require_parameters: false,
+          data_collection: 'allow',
+        });
+      });
+
+      it('passes runtime-only provider unchanged', async () => {
+        const body = await call(provider.chat('anthropic/claude-3.5-sonnet'), {
+          openrouter: { provider: { order: ['anthropic'] } },
+        });
+
+        expect(body.provider).toStrictEqual({ order: ['anthropic'] });
+      });
+
+      it('keeps settings.provider when no runtime provider is given', async () => {
+        const body = await call(
+          provider.chat('anthropic/claude-3.5-sonnet', {
+            provider: settingsProvider,
+          }),
+        );
+
+        expect(body.provider).toStrictEqual(settingsProvider);
+      });
+
+      it('clears all provider routing when runtime provider is null', async () => {
+        const customProvider = createOpenRouter({
+          apiKey: 'test-api-key',
+          extraBody: { provider: { sort: 'latency' } },
+        });
+
+        const body = await call(
+          customProvider.chat('anthropic/claude-3.5-sonnet', {
+            provider: settingsProvider,
+            extraBody: { provider: { data_collection: 'deny' } },
+          }),
+          { openrouter: { provider: null } },
+        );
+        expect(body).not.toHaveProperty('provider');
+      });
+
+      it('ignores non-object runtime provider values other than null', async () => {
+        const body = await call(
+          provider.chat('anthropic/claude-3.5-sonnet', {
+            provider: settingsProvider,
+          }),
+          { openrouter: { provider: ['anthropic'] } },
+        );
+        expect(body.provider).toStrictEqual(settingsProvider);
+      });
+
+      it('does not leak a non-object extraBody provider into the body', async () => {
+        const body = await call(
+          provider.chat('anthropic/claude-3.5-sonnet', {
+            extraBody: { provider: null },
+          }),
+        );
+        expect(body).not.toHaveProperty('provider');
+      });
+
+      it('replaces nested arrays instead of merging them', async () => {
+        const body = await call(
+          provider.chat('anthropic/claude-3.5-sonnet', {
+            provider: { only: ['a', 'b'], ignore: ['c'] },
+          }),
+          { openrouter: { provider: { only: ['c'] } } },
+        );
+        expect(body.provider).toStrictEqual({ only: ['c'], ignore: ['c'] });
+      });
+
+      it('omits provider when none is configured', async () => {
+        const body = await call(provider.chat('anthropic/claude-3.5-sonnet'));
+        expect(body).not.toHaveProperty('provider');
+      });
+    });
+  }
 });

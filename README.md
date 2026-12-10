@@ -6,7 +6,7 @@ The [OpenRouter](https://openrouter.ai/) provider for the [Vercel AI SDK](https:
 
 ## Setup for AI SDK v7
 
-This release line supports `ai@^7.0.0`, requires Node.js 22 or newer, and is ESM-only.
+This release line supports `ai@^7.0.144`, requires Node.js 22 or newer, and is ESM-only.
 
 ```bash
 # For pnpm
@@ -107,6 +107,32 @@ const { embeddings } = await embedMany({
 console.log(embeddings); // Array of embedding arrays
 ```
 
+### Embedding Provider Options
+
+Pass OpenRouter request options per call with `providerOptions.openrouter`. They work with both `embed` and `embedMany` and are sent in the `/embeddings` request body (for example `provider`, `user`, `dimensions`, `input_type`):
+
+```ts
+import { embed } from 'ai';
+import { openrouter } from '@openrouter/ai-sdk-provider';
+
+const { embedding } = await embed({
+  model: openrouter.textEmbeddingModel('openai/text-embedding-3-small', {
+    provider: { order: ['openai'] },
+  }),
+  value: 'sunny day at the beach',
+  providerOptions: {
+    openrouter: {
+      provider: { allow_fallbacks: false },
+      dimensions: 256,
+    },
+  },
+});
+```
+
+The AI SDK `dimensions` option (`embed({ model, value, dimensions: 256 })`) is sent as `dimensions` too. `providerOptions.openrouter.dimensions` takes precedence when both are set.
+
+Call-time options take precedence over model settings and `extraBody`. Provider routing preferences (`provider`) are shallow merged from model settings, `extraBody` and `providerOptions` instead of replacing each other, so the request above routes with `{ order: ['openai'], allow_fallbacks: false }`. See [Provider Routing](#provider-routing) for the full rules, including how to clear configured routing with `provider: null`.
+
 ### Supported Embedding Models
 
 OpenRouter supports various embedding models including:
@@ -115,15 +141,92 @@ OpenRouter supports various embedding models including:
 - `openai/text-embedding-ada-002`
 - And more available on [OpenRouter](https://openrouter.ai/models?output_modalities=embeddings)
 
-## Evaluation (Jev with AI SDK through OpenRouter)
+## Reranking
 
-`openrouter.decisionModel()` implements the AI SDK evaluation model contract on top of the [OpenRouter Decisions API](https://openrouter.ai/docs/api/api-reference/alphadecisions/submit-a-decisions-questions-and-answers-request), so `experimental_evaluate` requests go through OpenRouter instead of the AI SDK's default gateway. `openrouter.evaluationModel()` is the same method under the name the AI SDK expects; the AI SDK calls it when resolving string model IDs through a default provider, so both names share one implementation and either can be passed to `evaluate()`. `experimental_evaluate` itself ships in `ai@7.0.103` and newer; the rest of this package keeps working with any `ai@7`. The Decisions API is served from `https://openrouter.ai/api/alpha` and is still in alpha, so its request and response shapes may change ahead of the rest of the OpenRouter API.
+OpenRouter supports rerank models that reorder documents by relevance to a query.
+
+### Basic Usage
+
+```ts
+import { rerank } from 'ai';
+import { openrouter } from '@openrouter/ai-sdk-provider';
+
+const { rerankedDocuments, ranking } = await rerank({
+  model: openrouter.rerankingModel('cohere/rerank-v3.5'),
+  query: 'What is the capital of France?',
+  documents: [
+    'Berlin is the capital of Germany.',
+    'Paris is the capital of France.',
+  ],
+});
+
+console.log(rerankedDocuments); // Documents sorted by relevance
+console.log(ranking); // Original index and relevance score per document
+```
+
+### Supported Reranking Models
+
+OpenRouter supports various reranking models including:
+- `cohere/rerank-v3.5`
+- And more available on [OpenRouter](https://openrouter.ai/collections/rerank-models)
+
+## Transcription and Speech
+
+`transcriptionModel()` and `speechModel()` call OpenRouter's `/audio/transcriptions` and `/audio/speech` endpoints and work with the AI SDK `transcribe()` and `generateSpeech()` functions. See the [models page](https://openrouter.ai/models?output_modalities=transcription) for available models.
+
+### Transcription
+
+```typescript
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
+import { transcribe } from 'ai';
+import { readFile } from 'node:fs/promises';
+
+const openrouter = createOpenRouter({ apiKey: 'your-api-key' });
+
+const { text, segments, language, durationInSeconds } = await transcribe({
+  model: openrouter.transcriptionModel('openai/whisper-1'),
+  audio: await readFile('audio.mp3'),
+  // Requests verbose_json with word and segment timestamps
+  timestampGranularities: ['word', 'segment'],
+  providerOptions: {
+    openrouter: {
+      language: 'en',
+    },
+  },
+});
+```
+
+`providerOptions.openrouter` accepts `language`, `diarize`, `keyterms`, `temperature`, `response_format`, `timestamp_granularities`, `provider` and any other `/audio/transcriptions` body field. Setting `timestampGranularities` or `diarize` requests `verbose_json`; not every model supports it (for example, `openai/gpt-4o-transcribe` only returns `json`). With `diarize: true`, the raw words with speaker labels are in `providerMetadata.openrouter.words`.
+
+### Speech
+
+```typescript
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
+import { generateSpeech } from 'ai';
+
+const openrouter = createOpenRouter({ apiKey: 'your-api-key' });
+
+const { audio } = await generateSpeech({
+  model: openrouter.speechModel('hexgrad/kokoro-82m'),
+  text: 'Hello from OpenRouter!',
+  voice: 'af_heart',
+  outputFormat: 'mp3',
+});
+
+// audio.uint8Array contains the audio bytes
+```
+
+`voice`, `outputFormat` (sent as `response_format`), `instructions` and `speed` map to the request body. Voices are provider-specific, and many models require one.
+
+## Decisions (Jev with AI SDK through OpenRouter)
+
+`openrouter.decisionModel()` implements the AI SDK decision model contract on top of the [OpenRouter Decisions API](https://openrouter.ai/docs/api/api-reference/alphadecisions/submit-a-decisions-questions-and-answers-request), so `experimental_decide` requests go through OpenRouter instead of the AI SDK's default gateway. `openrouter.evaluationModel()` is the same method under the name the AI SDK expects; the AI SDK calls it when resolving string model IDs through a default provider, so both names share one implementation and either can be passed to `decide()`. The decision model types match `ai@7.0.144`, the first release with `box` questions and refusal answers, which is why it is the minimum `ai` version this package supports. The Decisions API is served from `https://openrouter.ai/api/alpha` and is still in alpha, so its request and response shapes may change ahead of the rest of the OpenRouter API.
 
 ```ts
 import { openrouter } from '@openrouter/ai-sdk-provider';
-import { experimental_evaluate as evaluate } from 'ai';
+import { experimental_decide as decide } from 'ai';
 
-const result = await evaluate({
+const result = await decide({
   model: openrouter.decisionModel('typesafe/jev-1.13'),
   state: {
     ticket: 'My checkout page shows a blank screen after I click Pay.',
@@ -163,9 +266,11 @@ result.answers.urgency.probabilities; // { '0': 0, '1': 0, '2': 1 }
 result.providerMetadata?.openrouter; // { provider: 'TypeSafe', answers: { team: { confidence: 0.8 }, ... }, usage: { cost: 0.000018228 } }
 ```
 
-Question types map as follows: AI SDK `boolean` becomes an OpenRouter `noul` question and the returned `noul` value is exposed as `probability`, while `choice` and `score` map directly and keep their probability distributions. The Decisions API rounds probabilities and scores to two decimals, and the model declares that rounding on every result so the AI SDK accepts scores that differ from the exact probability-weighted mean by rounding alone. Per-answer `confidence` and score `legend` values that have no field in the AI SDK contract are preserved under `result.providerMetadata.openrouter.answers[questionId]`, and the request `cost` is under `result.providerMetadata.openrouter.usage.cost`.
+Question types map as follows: AI SDK `boolean` becomes an OpenRouter `noul` question and the returned `noul` value is exposed as `probability`, `choice` and `score` map directly and keep their probability distributions, and `box` returns a bounding box whose `top`, `bottom`, `left`, and `right` are fractions of the image size between 0 and 1. Which question types and state inputs a request may use depends on the model serving it, and the API returns an error for a combination the model does not support. The Decisions API rounds probabilities and scores to two decimals, and the model declares that rounding on every result so the AI SDK accepts scores that differ from the exact probability-weighted mean by rounding alone. Per-answer `confidence` and score `legend` values that have no field in the AI SDK contract are preserved under `result.providerMetadata.openrouter.answers[questionId]`. `result.providerMetadata.openrouter.usage` holds the request `cost` plus `costDetails`, `inputTokensDetails`, and `isByok` when the API returns them, and `result.providerMetadata.openrouter.annotations` holds the response annotations (for example `url_citation` entries).
 
-The Decisions API rejects a `score` question whose `criteria` contains `null` and a `boolean` question whose `criteria` describes only one of `true` and `false`, so the model throws an `InvalidArgumentError` for those inputs before sending anything (and before anything is billed). A `boolean` question with no criteria descriptions at all is sent without `criteria`.
+`instructions` is optional on `boolean`, `choice`, and `score` questions, and a `boolean` question may describe `true`, `false`, both, or neither. Whether a question may leave these out depends on the model, so they are sent as given and the API rejects what the model cannot answer. The Decisions API rejects a `score` question whose `criteria` contains `null` and a `box` question without `instructions` for every model, so the model throws an `InvalidArgumentError` for those inputs before sending anything (and before anything is billed).
+
+When a model declines to answer a question, the API returns a refusal answer and `decide()` throws `Experimental_DecisionRefusalError`. The Decisions API has no output token limit or reasoning setting, so `maxOutputTokens` and `reasoning` are not sent and each produces an `unsupported` warning.
 
 Model settings accept `user`, `provider` (routing preferences), `session_id`, `trace`, and `extraBody`; call-level `providerOptions.openrouter` accepts the same Decisions request fields plus arbitrary pass-through keys. Precedence, lowest to highest, is factory `extraBody`, model `extraBody`, typed model settings, then `providerOptions.openrouter`; `model`, `state`, and `questions` always come from the call and cannot be overridden.
 
@@ -243,6 +348,102 @@ There are 3 ways to pass extra body to OpenRouter:
      messages: [{ role: 'user', content: 'Hello' }],
    });
    ```
+
+## Provider Routing
+
+[Provider routing](https://openrouter.ai/docs/features/provider-routing) preferences (`provider`) can be set in several places. Chat, completion, embedding and image models shallow merge them instead of letting one replace another, in ascending precedence order (later wins):
+
+1. typed model settings (`provider`, where the model supports it; completion models do not)
+2. factory `extraBody.provider`
+3. model `extraBody.provider`
+4. call-time `providerOptions.openrouter.provider`
+
+```typescript
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
+import { generateText } from 'ai';
+
+const openrouter = createOpenRouter({ apiKey: 'your-api-key' });
+const model = openrouter('anthropic/claude-sonnet-4', {
+  provider: { order: ['anthropic'], allow_fallbacks: false, sort: 'price' },
+});
+
+await generateText({
+  model,
+  prompt: 'Hello',
+  providerOptions: {
+    // Sent as { order: ['google'], allow_fallbacks: false, sort: 'price' }
+    openrouter: { provider: { order: ['google'] } },
+  },
+});
+```
+
+The merge is shallow. Only top-level keys are combined; nested values are replaced. Arrays such as `order`, `only` and `ignore`, and objects such as `max_price`, come whole from the highest-precedence source that sets them. For example, configured `{ only: ['a', 'b'], ignore: ['c'] }` plus call-time `{ only: ['c'] }` sends `{ only: ['c'], ignore: ['c'] }`.
+
+To override a configured key for one call, set it explicitly (for example `allow_fallbacks: true`, or `ignore: []`). To drop all configured routing for one call, pass `provider: null` in `providerOptions.openrouter`; the request is then sent without a `provider` field. Non-object values (arrays, primitives, or `null` in settings or `extraBody`) are ignored.
+
+## Multimodal Inputs
+
+### Image Detail
+
+For vision requests, pass the OpenAI-compatible `imageDetail` option
+(`'auto'`, `'low'` or `'high'`) on the image file part. The provider forwards
+it as `image_url.detail`:
+
+```typescript
+import { createOpenRouter } from '@openrouter/ai-sdk-provider';
+import { streamText } from 'ai';
+
+const openrouter = createOpenRouter({ apiKey: 'your-api-key' });
+
+await streamText({
+  model: openrouter('openai/gpt-4o-mini'),
+  messages: [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'What is in this image?' },
+        {
+          type: 'file',
+          data: 'https://example.com/image.png',
+          mediaType: 'image/png',
+          providerOptions: {
+            openrouter: {
+              imageDetail: 'low',
+            },
+          },
+        },
+      ],
+    },
+  ],
+});
+```
+
+### Video Processing
+
+For a video file part, set `providerOptions.openrouter.videoProcessing` to
+`'agentic'` or `'static'`. The provider forwards it as `video_url.processing`.
+Omit the option to keep the upstream default. See the
+[video processing documentation](https://openrouter.ai/docs/guides/overview/multimodal/videos#video-processing-mode)
+for model support.
+
+```ts
+const { text } = await generateText({
+  model: openrouter('google/gemini-3.5-flash-lite'),
+  messages: [
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'file',
+          data: new URL('https://example.com/video.mp4'),
+          mediaType: 'video/mp4',
+          providerOptions: { openrouter: { videoProcessing: 'agentic' } },
+        },
+      ],
+    },
+  ],
+});
+```
 
 ## Anthropic Prompt Caching
 
@@ -385,6 +586,31 @@ for await (const partialComponent of result.partialObjectStream) {
 }
 ```
 
+## Durable execution (AI SDK Workflow)
+
+Chat and completion models implement the `WORKFLOW_SERIALIZE` /
+`WORKFLOW_DESERIALIZE` hooks, so they can be passed across durable step
+boundaries in `@ai-sdk/workflow` (e.g. `WorkflowAgent` with a persisted
+world). Secrets are never written to workflow storage.
+
+What survives the round-trip:
+
+- `modelId` and model settings
+- `baseURL`
+- the `appName` / `appUrl` headers (`X-OpenRouter-Title`, `HTTP-Referer`)
+- `compatibility` and `extraBody`
+
+What does not:
+
+- **API key**: re-read from `OPENROUTER_API_KEY` at request time. A restored
+  model throws a `LoadAPIKeyError` if the variable is not set.
+- **BYOK `api_keys`**: not persisted. A restored model that was created with
+  `api_keys` throws at request time instead of silently using OpenRouter
+  credits. Create such models inside the step instead.
+- **Custom `headers`**: dropped, since they may carry credentials. The SDK
+  user agent is re-applied on restore.
+- **Custom `fetch`**: dropped; the global `fetch` is used.
+
 ## Use Cases
 
 ### Response Healing for Structured Outputs
@@ -503,6 +729,7 @@ console.log('Reasoning tokens:', result.usage.outputTokenDetails.reasoningTokens
 // Provider-specific BYOK usage details (available in providerMetadata)
 if (result.providerMetadata?.openrouter?.usage) {
   const costDetails = result.providerMetadata.openrouter.usage.costDetails;
+  console.log('Is BYOK request:', result.providerMetadata.openrouter.usage.isByok);
   if (costDetails) {
     console.log('BYOK cost:', costDetails.upstreamInferenceCost);
   }

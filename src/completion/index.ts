@@ -14,6 +14,7 @@ import type {
   OpenRouterCompletionModelId,
   OpenRouterCompletionSettings,
 } from '../types/openrouter-completion-settings';
+import type { SerializedOpenRouterModel } from '../utils/workflow-serde';
 
 import {
   APICallError,
@@ -26,6 +27,8 @@ import {
   createJsonResponseHandler,
   generateId,
   postJsonToApi,
+  WORKFLOW_DESERIALIZE,
+  WORKFLOW_SERIALIZE,
 } from '@ai-sdk/provider-utils';
 import { openrouterFailedResponseHandler } from '../schemas/error-response';
 import { OpenRouterProviderMetadataSchema } from '../schemas/provider-metadata';
@@ -34,7 +37,13 @@ import {
   createFinishReason,
   mapOpenRouterFinishReason,
 } from '../utils/map-finish-reason';
+import { mergeProviderRouting } from '../utils/merge-provider-routing';
+import { resolveReasoning } from '../utils/resolve-reasoning';
 import { withStreamErrorHandling } from '../utils/with-stream-error-handling';
+import {
+  restoreOpenRouterConfig,
+  serializeOpenRouterModel,
+} from '../utils/workflow-serde';
 import { convertToOpenRouterCompletionPrompt } from './convert-to-openrouter-completion-prompt';
 import { OpenRouterCompletionChunkSchema } from './schemas';
 
@@ -65,6 +74,34 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
 
   private readonly config: OpenRouterCompletionConfig;
 
+  /**
+   * Workflow serde hooks for `@ai-sdk/workflow` durable step boundaries.
+   * See `serializeOpenRouterModel` for what is (and is not) persisted.
+   */
+  static [WORKFLOW_SERIALIZE](
+    model: OpenRouterCompletionLanguageModel,
+  ): SerializedOpenRouterModel<
+    OpenRouterCompletionModelId,
+    OpenRouterCompletionSettings
+  > {
+    const { modelId, settings, config } = model;
+    return serializeOpenRouterModel({ modelId, settings, config });
+  }
+
+  static [WORKFLOW_DESERIALIZE](
+    data: SerializedOpenRouterModel<
+      OpenRouterCompletionModelId,
+      OpenRouterCompletionSettings
+    >,
+  ) {
+    const config = restoreOpenRouterConfig(data.config);
+    return new OpenRouterCompletionLanguageModel(
+      data.modelId,
+      data.settings,
+      config,
+    );
+  }
+
   constructor(
     modelId: OpenRouterCompletionModelId,
     settings: OpenRouterCompletionSettings,
@@ -88,6 +125,8 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
     stopSequences,
     tools,
     toolChoice,
+    reasoning,
+    providerOptions,
   }: LanguageModelV4CallOptions) {
     const { prompt: completionPrompt } = convertToOpenRouterCompletionPrompt({
       prompt,
@@ -100,7 +139,10 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
       });
     }
 
-    if (toolChoice) {
+    // The AI SDK always sends a toolChoice (default { type: 'auto' }), even
+    // without tools. 'auto' and 'none' are satisfiable without tools; only
+    // reject choices that require a tool call, which completions can't make.
+    if (toolChoice?.type === 'required' || toolChoice?.type === 'tool') {
       throw new UnsupportedFunctionalityError({
         functionality: 'toolChoice',
       });
@@ -141,7 +183,11 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
 
       // OpenRouter specific settings:
       include_reasoning: this.settings.includeReasoning,
-      reasoning: this.settings.reasoning,
+      reasoning: resolveReasoning({
+        reasoning,
+        settingsReasoning: this.settings.reasoning,
+        providerOptions,
+      }),
 
       // extra body:
       ...this.config.extraBody,
@@ -155,9 +201,23 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
     const providerOptions = options.providerOptions || {};
     const openrouterOptions = providerOptions.openrouter || {};
 
+    const { provider: runtimeProvider, ...restOpenrouterOptions } =
+      openrouterOptions as Record<string, unknown>;
+
+    // Shallow merge provider routing preferences instead of replacing them,
+    // keeping the same precedence as the rest of the body (later wins).
+    // A call-time `provider: null` clears routing entirely.
+    const providerRouting = mergeProviderRouting(
+      [this.config.extraBody?.provider, this.settings.extraBody?.provider],
+      runtimeProvider,
+    );
+
     const args = {
       ...this.getArgs(options),
-      ...openrouterOptions,
+      ...restOpenrouterOptions,
+      // Always set so non-object `provider` values from extraBody never leak;
+      // `undefined` is dropped from the JSON body.
+      provider: providerRouting,
     };
 
     const { value: response, responseHeaders } = await postJsonToApi({
@@ -220,6 +280,9 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
             ...(response.usage?.cost != null
               ? { cost: response.usage.cost }
               : {}),
+            ...(response.usage?.is_byok != null
+              ? { isByok: response.usage.is_byok }
+              : {}),
             ...(response.usage?.prompt_tokens_details?.cached_tokens != null
               ? {
                   promptTokensDetails: {
@@ -260,9 +323,23 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
     const providerOptions = options.providerOptions || {};
     const openrouterOptions = providerOptions.openrouter || {};
 
+    const { provider: runtimeProvider, ...restOpenrouterOptions } =
+      openrouterOptions as Record<string, unknown>;
+
+    // Shallow merge provider routing preferences instead of replacing them,
+    // keeping the same precedence as the rest of the body (later wins).
+    // A call-time `provider: null` clears routing entirely.
+    const providerRouting = mergeProviderRouting(
+      [this.config.extraBody?.provider, this.settings.extraBody?.provider],
+      runtimeProvider,
+    );
+
     const args = {
       ...this.getArgs(options),
-      ...openrouterOptions,
+      ...restOpenrouterOptions,
+      // Always set so non-object `provider` values from extraBody never leak;
+      // `undefined` is dropped from the JSON body.
+      provider: providerRouting,
     };
 
     const { value: response, responseHeaders } = await postJsonToApi({
@@ -315,6 +392,8 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
 
     // Track raw usage from the API response for usage.raw
     let rawUsage: JSONObject | undefined;
+    let textId: string | undefined;
+    let openrouterResponseId: string | undefined;
     const warnings: Array<SharedV4Warning> = [];
 
     return {
@@ -353,6 +432,10 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
               provider = value.provider;
             }
 
+            if (value.id) {
+              openrouterResponseId = value.id;
+            }
+
             if (value.usage != null) {
               const computed = computeTokenUsage(value.usage);
               Object.assign(usage.inputTokens, computed.inputTokens);
@@ -382,6 +465,9 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
               if (value.usage.cost != null) {
                 openrouterUsage.cost = value.usage.cost;
               }
+              if (value.usage.is_byok != null) {
+                openrouterUsage.isByok = value.usage.is_byok;
+              }
               openrouterUsage.totalTokens = value.usage.total_tokens;
               const upstreamInferenceCost =
                 value.usage.cost_details?.upstream_inference_cost;
@@ -399,10 +485,17 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
             }
 
             if (choice?.text != null) {
+              if (textId === undefined) {
+                textId = openrouterResponseId || generateId();
+                controller.enqueue({
+                  type: 'text-start',
+                  id: textId,
+                });
+              }
               controller.enqueue({
                 type: 'text-delta',
                 delta: choice.text,
-                id: generateId(),
+                id: textId,
               });
             }
           },
@@ -411,6 +504,13 @@ export class OpenRouterCompletionLanguageModel implements LanguageModelV4 {
             if (streamError != null) {
               finishReason = createFinishReason('error');
               controller.enqueue({ type: 'error', error: streamError });
+            }
+
+            if (textId !== undefined) {
+              controller.enqueue({
+                type: 'text-end',
+                id: textId,
+              });
             }
 
             // Set raw usage before emitting finish event
