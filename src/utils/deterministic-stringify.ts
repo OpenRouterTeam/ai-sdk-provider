@@ -22,9 +22,15 @@ function sortKeys(value: unknown): unknown {
   }
 
   if (typeof value === 'object') {
-    const sorted: Record<string, unknown> = {};
+    // A null-prototype object keeps an own `__proto__` key as plain data
+    // instead of invoking the `Object.prototype.__proto__` setter.
+    const sorted: Record<string, unknown> = Object.create(null);
     const entries = Object.entries(value);
-    entries.sort(([a], [b]) => a.localeCompare(b));
+    // localeCompare returns 0 for canonically equivalent but distinct keys
+    // (e.g. NFC vs NFD), so break ties by code unit to keep output stable.
+    entries.sort(
+      ([a], [b]) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0),
+    );
     for (const [key, val] of entries) {
       sorted[key] = sortKeys(val);
     }
