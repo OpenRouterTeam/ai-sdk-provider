@@ -6,7 +6,9 @@
   "pnpm": {
     "overrides": {
       "glob": ">=10.5.0 <11",
-      "js-yaml": "^3.14.2"
+      "js-yaml": "^3.15.2",
+      "vite": ">=7.3.7 <8",
+      "vite>esbuild": "^0.28.1"
     }
   },
   "sideEffects": false,
@@ -28,6 +30,7 @@
     "test:node": "vitest --config vitest.node.config.ts --run",
     "test:e2e": "vitest --config vitest.e2e.config.ts --run",
     "test:issues": "vitest --config vitest.issues.config.ts --run",
+    "check:consumer-types": "node scripts/check-consumer-types.mjs",
     "changeset": "changeset",
     "changeset-version": "changeset version",
     "changeset-publish": "pnpm build && pnpm test && changeset publish --provenance"
@@ -45,30 +48,43 @@
       "default": "./dist/internal/index.js"
     }
   },
+  "dependencies": {
+    "undici": "^7.29.1"
+  },
   "devDependencies": {
-    "@ai-sdk/provider": "4.0.16",
-    "@ai-sdk/provider-utils": "5.0.42",
-    "@ai-sdk/test-server": "2.0.0",
+    "@ai-sdk/provider": "4.0.37",
+    "@ai-sdk/provider-utils": "5.0.76",
+    "@ai-sdk/test-server": "2.0.4",
     "@biomejs/biome": "2.3.7",
     "@changesets/changelog-github": "0.5.1",
     "@changesets/cli": "2.29.7",
     "@edge-runtime/vm": "5.0.0",
     "@types/json-schema": "7.0.15",
     "@types/node": "24.2.0",
-    "ai": "7.0.103",
+    "ai": "7.0.166",
     "dotenv": "17.2.1",
     "msw": "2.12.4",
     "tsup": "8.5.0",
     "typescript": "5.9.2",
     "vite-tsconfig-paths": "5.1.4",
-    "vitest": "3.2.4"
+    "vitest": "4.1.12"
   },
   "peerDependencies": {
-    "ai": "^7.0.0",
+    "@ai-sdk/provider": "^4.0.30",
+    "@ai-sdk/provider-utils": "^5.0.63",
+    "ai": "^7.0.144",
     "zod": "^3.25.76 || ^4.1.8"
   },
+  "peerDependenciesMeta": {
+    "@ai-sdk/provider": {
+      "optional": true
+    },
+    "@ai-sdk/provider-utils": {
+      "optional": true
+    }
+  },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.3.0"
   },
   "publishConfig": {
     "access": "public"

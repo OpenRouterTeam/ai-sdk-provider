@@ -9,6 +9,7 @@ import type {
 import type { ReasoningDetailUnion } from '../schemas/reasoning-details';
 import type {
   ChatCompletionContentPart,
+  ChatCompletionContentPartText,
   OpenRouterChatCompletionsInput,
 } from '../types/openrouter-chat-completions-input';
 
@@ -27,9 +28,9 @@ import {
 import { isUrl } from './is-url';
 
 // Type for OpenRouter Cache Control following Anthropic's pattern
-export type OpenRouterCacheControl = { type: 'ephemeral' };
+export type OpenRouterCacheControl = { type: 'ephemeral'; ttl?: '5m' | '1h' };
 
-function getCacheControl(
+export function getCacheControl(
   providerMetadata: SharedV4ProviderMetadata | undefined,
 ): OpenRouterCacheControl | undefined {
   const anthropic = providerMetadata?.anthropic;
@@ -40,6 +41,24 @@ function getCacheControl(
     openrouter?.cache_control ??
     anthropic?.cacheControl ??
     anthropic?.cache_control) as OpenRouterCacheControl | undefined;
+}
+
+function getImageDetail(
+  providerOptions: SharedV4ProviderMetadata | undefined,
+): 'auto' | 'low' | 'high' | undefined {
+  const detail = providerOptions?.openrouter?.imageDetail;
+  return detail === 'auto' || detail === 'low' || detail === 'high'
+    ? detail
+    : undefined;
+}
+
+function getVideoProcessing(
+  providerOptions: SharedV4ProviderMetadata | undefined,
+): 'agentic' | 'static' | undefined {
+  const processing = providerOptions?.openrouter?.videoProcessing;
+  return processing === 'agentic' || processing === 'static'
+    ? processing
+    : undefined;
 }
 
 export function convertToOpenRouterChatMessages(
@@ -129,10 +148,12 @@ export function convertToOpenRouterChatMessages(
                     part,
                     defaultMediaType: 'image/jpeg',
                   });
+                  const detail = getImageDetail(part.providerOptions);
                   return {
                     type: 'image_url' as const,
                     image_url: {
                       url,
+                      ...(detail && { detail }),
                     },
                     ...(cacheControl && { cache_control: cacheControl }),
                   };
@@ -144,10 +165,12 @@ export function convertToOpenRouterChatMessages(
                     part,
                     defaultMediaType: 'video/mp4',
                   });
+                  const processing = getVideoProcessing(part.providerOptions);
                   return {
                     type: 'video_url' as const,
                     video_url: {
                       url,
+                      ...(processing && { processing }),
                     },
                     ...(cacheControl && { cache_control: cacheControl }),
                   };
@@ -220,6 +243,10 @@ export function convertToOpenRouterChatMessages(
       case 'assistant': {
         let text = '';
         let reasoning = '';
+        // Text parts are kept as blocks so that part-level cache control can
+        // be placed on the exact part, mirroring user messages.
+        const textParts: ChatCompletionContentPartText[] = [];
+        let hasPartCacheControl = false;
         const toolCalls: Array<{
           id: string;
           type: 'function';
@@ -230,6 +257,15 @@ export function convertToOpenRouterChatMessages(
           switch (part.type) {
             case 'text': {
               text += part.text;
+              const partCacheControl = getCacheControl(part.providerOptions);
+              if (partCacheControl) {
+                hasPartCacheControl = true;
+              }
+              textParts.push({
+                type: 'text',
+                text: part.text,
+                ...(partCacheControl && { cache_control: partCacheControl }),
+              });
               break;
             }
             case 'tool-call': {
@@ -370,7 +406,9 @@ export function convertToOpenRouterChatMessages(
 
         messages.push({
           role: 'assistant',
-          content: text || null,
+          // Without part-level cache control, keep the single-string content
+          // so the wire format is unchanged.
+          content: hasPartCacheControl ? textParts : text || null,
           tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
           reasoning: effectiveReasoning,
           reasoning_details: finalReasoningDetails,
@@ -449,16 +487,21 @@ function mapToolResultContentParts(
         });
 
         if (part.mediaType?.startsWith('image/')) {
+          const detail = getImageDetail(part.providerOptions);
           return {
             type: 'image_url',
-            image_url: { url: dataUrl },
+            image_url: { url: dataUrl, ...(detail && { detail }) },
           };
         }
 
         if (part.mediaType?.startsWith('video/')) {
+          const processing = getVideoProcessing(part.providerOptions);
           return {
             type: 'video_url',
-            video_url: { url: dataUrl },
+            video_url: {
+              url: dataUrl,
+              ...(processing && { processing }),
+            },
           };
         }
 

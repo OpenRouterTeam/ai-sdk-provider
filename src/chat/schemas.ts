@@ -33,6 +33,7 @@ const OpenRouterChatCompletionBaseResponseSchema = z
           })
           .passthrough()
           .nullish(),
+        is_byok: z.boolean().nullish(),
       })
       .passthrough()
       .nullish(),
@@ -155,6 +156,7 @@ export const OpenRouterNonStreamChatCompletionResponseSchema = z.union([
             .nullable()
             .optional(),
           finish_reason: z.string().optional().nullable(),
+          error: OpenRouterErrorResponseSchema.shape.error.nullish(),
         })
         .passthrough(),
     ),

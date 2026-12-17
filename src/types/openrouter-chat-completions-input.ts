@@ -2,7 +2,7 @@ import type { FileAnnotation } from '@/src/schemas/provider-metadata';
 import type { ReasoningDetailUnion } from '@/src/schemas/reasoning-details';
 
 // Type for OpenRouter Cache Control following Anthropic's pattern
-export type OpenRouterCacheControl = { type: 'ephemeral' };
+export type OpenRouterCacheControl = { type: 'ephemeral'; ttl?: '5m' | '1h' };
 
 export type OpenRouterChatCompletionsInput = Array<ChatCompletionMessageParam>;
 
@@ -44,6 +44,7 @@ export interface ChatCompletionContentPartImage {
   type: 'image_url';
   image_url: {
     url: string;
+    detail?: 'auto' | 'low' | 'high';
   };
   cache_control?: OpenRouterCacheControl;
 }
@@ -60,6 +61,7 @@ export interface ChatCompletionContentPartVideo {
   type: 'video_url';
   video_url: {
     url: string;
+    processing?: 'agentic' | 'static';
   };
   cache_control?: OpenRouterCacheControl;
 }
@@ -90,7 +92,7 @@ export interface ChatCompletionContentPartInputAudio {
 
 export interface ChatCompletionAssistantMessageParam {
   role: 'assistant';
-  content?: string | null;
+  content?: string | Array<ChatCompletionContentPartText> | null;
   reasoning?: string | null;
   reasoning_details?: ReasoningDetailUnion[];
   annotations?: FileAnnotation[];
