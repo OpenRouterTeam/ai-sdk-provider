@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getBase64FromDataUrl, getMediaType } from './file-url-utils';
+import {
+  getBase64FromDataUrl,
+  getInputAudioData,
+  getMediaType,
+} from './file-url-utils';
 
 // The implementation this replaced. Used as an oracle: the new function must
 // match it on every input except the intentional changes tested below.
@@ -121,5 +125,21 @@ describe('getMediaType', () => {
     ['data:,abc', 'image/jpeg'],
   ])('reads the media type from the header only: %s', (input, expected) => {
     expect(getMediaType(input, 'image/jpeg')).toBe(expected);
+  });
+});
+
+describe('getInputAudioData', () => {
+  it.each([
+    ['audio/mpeg; codecs=mp3', 'mp3'],
+    ['audio/MP3', 'mp3'],
+    ['audio/x-wav;rate=16000', 'wav'],
+  ])('normalizes the media type %s', (mediaType, format) => {
+    const part = {
+      type: 'file',
+      mediaType,
+      data: { type: 'data', data: 'aGVsbG8=' },
+    } as Parameters<typeof getInputAudioData>[0];
+
+    expect(getInputAudioData(part)).toEqual({ data: 'aGVsbG8=', format });
   });
 });
