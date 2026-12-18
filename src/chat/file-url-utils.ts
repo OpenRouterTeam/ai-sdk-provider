@@ -207,6 +207,22 @@ export const MIME_TO_FORMAT: Record<string, OpenRouterAudioFormat> = {
  * // Returns: { data: "base64string...", format: "mp3" }
  * ```
  */
+/**
+ * Maps an audio media type to the OpenRouter input_audio format. Media types
+ * are case-insensitive and may carry parameters, such as a codecs or rate
+ * parameter from a recorder, so only the lowercased subtype is looked up.
+ */
+export function getAudioFormat(
+  mediaType: string,
+): OpenRouterAudioFormat | undefined {
+  const subtype = mediaType
+    .split(';', 1)[0]!
+    .trim()
+    .toLowerCase()
+    .replace(/^audio\//, '');
+  return MIME_TO_FORMAT[subtype];
+}
+
 export function getInputAudioData(part: LanguageModelV4FilePart): {
   data: string;
   format: OpenRouterAudioFormat;
@@ -237,12 +253,8 @@ export function getInputAudioData(part: LanguageModelV4FilePart): {
   // Extract base64 data (handles both data URLs and raw base64)
   const data = getBase64FromDataUrl(fileData);
 
-  // Map media type to format
   const mediaType = part.mediaType || 'audio/mpeg';
-  const rawFormat = mediaType.replace('audio/', '');
-
-  // Normalize format names for OpenRouter using MIME type mapping
-  const format = MIME_TO_FORMAT[rawFormat];
+  const format = getAudioFormat(mediaType);
 
   if (format === undefined) {
     const supportedList = OPENROUTER_AUDIO_FORMATS.join(', ');

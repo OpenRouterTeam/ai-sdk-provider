@@ -19,11 +19,11 @@ import { ReasoningDetailType } from '../schemas/reasoning-details';
 import { deterministicStringify } from '../utils/deterministic-stringify';
 import { ReasoningDetailsDuplicateTracker } from '../utils/reasoning-details-duplicate-tracker';
 import {
+  getAudioFormat,
   getBase64FromDataUrl,
   getFileDataUrl,
   getFileUrl,
   getInputAudioData,
-  MIME_TO_FORMAT,
 } from './file-url-utils';
 import { isUrl } from './is-url';
 
@@ -506,8 +506,7 @@ function mapToolResultContentParts(
         }
 
         if (part.mediaType?.startsWith('audio/')) {
-          const rawFormat = part.mediaType.replace('audio/', '');
-          const format = MIME_TO_FORMAT[rawFormat];
+          const format = getAudioFormat(part.mediaType);
           if (format !== undefined) {
             return {
               type: 'input_audio',
