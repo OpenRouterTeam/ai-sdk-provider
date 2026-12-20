@@ -51,7 +51,7 @@ export const OpenRouterCompletionChunkSchema = z.union([
             .passthrough()
             .nullish(),
           total_tokens: z.number(),
-          cost: z.number().optional(),
+          cost: z.number().nullish(),
           cost_details: z
             .object({
               upstream_inference_cost: z.number().nullish(),
