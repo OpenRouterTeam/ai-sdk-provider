@@ -688,6 +688,29 @@ describe('cache control', () => {
     ]);
   });
 
+  it('should keep single text user parts as blocks when another message uses cache control (#656)', () => {
+    const result = convertToOpenRouterChatMessages([
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+      {
+        role: 'system',
+        content: 'Be brief',
+        providerOptions: {
+          anthropic: {
+            cacheControl: { type: 'ephemeral' },
+          },
+        },
+      },
+    ]);
+
+    expect(result[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'Hello' }],
+    });
+  });
+
   it('should pass cache control to multiple image parts from user message provider metadata', () => {
     const result = convertToOpenRouterChatMessages([
       {

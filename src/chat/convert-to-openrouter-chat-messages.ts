@@ -61,10 +61,25 @@ function getVideoProcessing(
     : undefined;
 }
 
+// A single-text user message is a plain string unless it carries cache_control,
+// so its shape would change whenever the breakpoint moves between requests.
+// Once the prompt uses cache_control anywhere, send such messages as blocks.
+function promptUsesCacheControl(prompt: LanguageModelV4Prompt): boolean {
+  return prompt.some(
+    (message) =>
+      getCacheControl(message.providerOptions) !== undefined ||
+      (Array.isArray(message.content) &&
+        message.content.some(
+          (part) => getCacheControl(part.providerOptions) !== undefined,
+        )),
+  );
+}
+
 export function convertToOpenRouterChatMessages(
   prompt: LanguageModelV4Prompt,
 ): OpenRouterChatCompletionsInput {
   const messages: OpenRouterChatCompletionsInput = [];
+  const useBlocks = promptUsesCacheControl(prompt);
 
   // Track reasoning_details across all messages in this conversion to prevent duplicates.
   // This fixes issue #254 where the same reasoning ID appears in multiple
@@ -95,12 +110,12 @@ export function convertToOpenRouterChatMessages(
             getCacheControl(providerOptions) ??
             getCacheControl(content[0].providerOptions);
           const contentWithCacheControl: string | ChatCompletionContentPart[] =
-            cacheControl
+            cacheControl || useBlocks
               ? [
                   {
                     type: 'text',
                     text: content[0].text,
-                    cache_control: cacheControl,
+                    ...(cacheControl && { cache_control: cacheControl }),
                   },
                 ]
               : content[0].text;
