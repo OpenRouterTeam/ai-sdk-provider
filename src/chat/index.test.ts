@@ -2889,6 +2889,36 @@ describe('doStream', () => {
     );
   });
 
+  it.each([
+    ['an error payload', '{"error":{"message":"Upstream failed","code":502}}'],
+    ['an invalid chunk', '{not json}'],
+  ])('should not report a second error for incomplete tool call arguments after %s (#558)', async (_label, failedChunk) => {
+    server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
+      type: 'stream-chunks',
+      chunks: [
+        `data: {"id":"chatcmpl-err","object":"chat.completion.chunk","created":1711357598,"model":"test/model",` +
+          `"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"inspect","arguments":"{\\"scope\\":"}}]},` +
+          `"finish_reason":null}]}\n\n`,
+        `data: ${failedChunk}\n\n`,
+      ],
+    };
+
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT });
+    const elements = await convertReadableStreamToArray(stream);
+
+    const errorEvents = elements.filter((el) => el.type === 'error');
+    expect(errorEvents).toHaveLength(1);
+    expect(InvalidResponseDataError.isInstance(errorEvents[0]?.error)).toBe(
+      false,
+    );
+    expect(elements.some((el) => el.type === 'tool-call')).toBe(false);
+    const finishEvent = elements.find(
+      (el): el is LanguageModelV4StreamPart & { type: 'finish' } =>
+        el.type === 'finish',
+    );
+    expect(finishEvent?.finishReason.unified).toBe('error');
+  });
+
   it('should keep finishReason as other when finish_reason is null and no tool calls are present in streaming (#166)', async () => {
     server.urls['https://openrouter.ai/api/v1/chat/completions']!.response = {
       type: 'stream-chunks',

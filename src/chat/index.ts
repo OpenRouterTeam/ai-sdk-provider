@@ -1288,10 +1288,13 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
             // A stream that ends without any finish reason or usage while a tool
             // call's arguments are still incomplete JSON was cut off. Report it
             // rather than inferring a finished call with synthesized '{}' input.
-            // Skip when a stream error was already reported above.
-            const streamCompleted =
-              receivedFinishReason || receivedUsage || streamError != null;
-            if (!streamCompleted) {
+            // Skip when an error was already reported: a stream error, an error
+            // payload or a chunk that failed validation.
+            const completedOrFailed =
+              receivedFinishReason ||
+              receivedUsage ||
+              finishReason.unified === 'error';
+            if (!completedOrFailed) {
               const incompleteToolCalls = toolCalls.filter(
                 (toolCall) =>
                   toolCall != null &&
