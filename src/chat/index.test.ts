@@ -2752,8 +2752,41 @@ describe('doStream', () => {
           `"system_fingerprint":"fp_err","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"error"}]}\n\n`,
         `data: {"id":"chatcmpl-err","object":"chat.completion.chunk","created":1711357598,"model":"some-model",` +
           `"system_fingerprint":"fp_err","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":25,"total_tokens":125}}\n\n`,
+        'data: [DONE]\n\n',
+      ],
+    };
 
-it.each([
+    const { stream } = await model.doStream({
+      tools: [
+        {
+          type: 'function',
+          name: 'get_weather',
+          inputSchema: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+            additionalProperties: false,
+            $schema: 'http://json-schema.org/draft-07/schema#',
+          },
+        },
+      ],
+      prompt: TEST_PROMPT,
+    });
+
+    const elements = await convertReadableStreamToArray(stream);
+
+    const finishEvent = elements.find(
+      (el): el is LanguageModelV4StreamPart & { type: 'finish' } =>
+        el.type === 'finish',
+    );
+
+    expect(finishEvent?.finishReason).toStrictEqual({
+      unified: 'error',
+      raw: 'error',
+    });
+  });
+
+  it.each([
     ['empty', ''],
     ['partial', '{"scope":'],
   ])('should report an error when the stream ends before %s tool call arguments are complete (#558)', async (_label, toolArguments) => {
@@ -2803,41 +2836,11 @@ it.each([
           `"finish_reason":null}]}\n\n`,
         `data: {"id":"chatcmpl-noargs","object":"chat.completion.chunk","created":1711357598,"model":"test/model",` +
           `"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n`,
-
         'data: [DONE]\n\n',
       ],
     };
 
-    const { stream } = await model.doStream({
-      tools: [
-        {
-          type: 'function',
-          name: 'get_weather',
-          inputSchema: {
-            type: 'object',
-            properties: { city: { type: 'string' } },
-            required: ['city'],
-            additionalProperties: false,
-            $schema: 'http://json-schema.org/draft-07/schema#',
-          },
-        },
-      ],
-      prompt: TEST_PROMPT,
-    });
-
-    const elements = await convertReadableStreamToArray(stream);
-
-    const finishEvent = elements.find(
-      (el): el is LanguageModelV4StreamPart & { type: 'finish' } =>
-        el.type === 'finish',
-    );
-
-    expect(finishEvent?.finishReason).toStrictEqual({
-      unified: 'error',
-      raw: 'error',
-    });
-
-const { stream } = await model.doStream({ prompt: TEST_PROMPT });
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT });
     const elements = await convertReadableStreamToArray(stream);
 
     expect(elements.some((el) => el.type === 'error')).toBe(false);
@@ -2884,7 +2887,6 @@ const { stream } = await model.doStream({ prompt: TEST_PROMPT });
     expect(InvalidResponseDataError.isInstance(errorEvents[0]?.error)).toBe(
       false,
     );
-
   });
 
   it('should keep finishReason as other when finish_reason is null and no tool calls are present in streaming (#166)', async () => {
