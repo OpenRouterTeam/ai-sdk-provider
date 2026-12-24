@@ -84,4 +84,43 @@ describe('deterministicStringify', () => {
       '{"config":{"metadata":{"name":"default","version":1},"rules":[{"options":{"level":"error","strict":true},"pattern":"*.ts"}]}}',
     );
   });
+
+  it('should preserve an own __proto__ key like JSON.stringify', () => {
+    const input = JSON.parse('{"b":1,"__proto__":{"a":1}}');
+
+    expect(Object.keys(input)).toEqual(['b', '__proto__']);
+    expect(deterministicStringify(input)).toBe('{"__proto__":{"a":1},"b":1}');
+    expect(deterministicStringify(input)).toBe(
+      deterministicStringify(JSON.parse('{"__proto__":{"a":1},"b":1}')),
+    );
+    expect(({} as Record<string, unknown>).a).toBeUndefined();
+  });
+
+  it('should preserve a nested own __proto__ key', () => {
+    const input = JSON.parse('{"x":{"__proto__":2,"a":1}}');
+
+    expect(deterministicStringify(input)).toBe('{"x":{"__proto__":2,"a":1}}');
+  });
+
+  it('should order canonically equivalent keys independent of insertion order', () => {
+    const nfc = '\u00e9';
+    const nfd = 'e\u0301';
+    expect(nfc.localeCompare(nfd)).toBe(0);
+
+    const objA: Record<string, number> = {};
+    objA[nfc] = 1;
+    objA[nfd] = 2;
+
+    const objB: Record<string, number> = {};
+    objB[nfd] = 2;
+    objB[nfc] = 1;
+
+    expect(deterministicStringify(objA)).toBe(deterministicStringify(objB));
+  });
+
+  it('should keep ordinary key ordering unchanged', () => {
+    expect(
+      deterministicStringify({ b: 1, B: 2, a: 3, A: 4, '10': 5, '2': 6 }),
+    ).toBe('{"2":6,"10":5,"a":3,"A":4,"b":1,"B":2}');
+  });
 });
