@@ -1069,6 +1069,122 @@ describe('cache control', () => {
     ]);
   });
 
+  it('should only apply message-level cache control to the last tool result (parallel tool results)', () => {
+    const result = convertToOpenRouterChatMessages([
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call-1',
+            toolName: 'calculator',
+            output: { type: 'text', value: 'one' },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'call-2',
+            toolName: 'calculator',
+            output: { type: 'text', value: 'two' },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'call-3',
+            toolName: 'calculator',
+            output: { type: 'text', value: 'three' },
+          },
+          {
+            type: 'tool-approval-response',
+            approvalId: 'approval-1',
+            approved: true,
+          },
+        ],
+        providerOptions: {
+          anthropic: {
+            cacheControl: { type: 'ephemeral' },
+          },
+        },
+      },
+    ]);
+
+    expect(result).toEqual([
+      {
+        role: 'tool',
+        tool_call_id: 'call-1',
+        content: 'one',
+        name: 'calculator',
+        cache_control: undefined,
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call-2',
+        content: 'two',
+        name: 'calculator',
+        cache_control: undefined,
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call-3',
+        content: 'three',
+        name: 'calculator',
+        cache_control: { type: 'ephemeral' },
+      },
+    ]);
+  });
+
+  it('should prefer tool result cache control over message-level cache control', () => {
+    const result = convertToOpenRouterChatMessages([
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call-1',
+            toolName: 'calculator',
+            output: { type: 'text', value: 'one' },
+            providerOptions: {
+              anthropic: {
+                cacheControl: { type: 'ephemeral', ttl: '1h' },
+              },
+            },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'call-2',
+            toolName: 'calculator',
+            output: { type: 'text', value: 'two' },
+            providerOptions: {
+              anthropic: {
+                cacheControl: { type: 'ephemeral', ttl: '1h' },
+              },
+            },
+          },
+        ],
+        providerOptions: {
+          anthropic: {
+            cacheControl: { type: 'ephemeral' },
+          },
+        },
+      },
+    ]);
+
+    expect(result).toEqual([
+      {
+        role: 'tool',
+        tool_call_id: 'call-1',
+        content: 'one',
+        name: 'calculator',
+        cache_control: { type: 'ephemeral', ttl: '1h' },
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call-2',
+        content: 'two',
+        name: 'calculator',
+        cache_control: { type: 'ephemeral', ttl: '1h' },
+      },
+    ]);
+  });
+
   it('should support the alias cache_control field', () => {
     const result = convertToOpenRouterChatMessages([
       {

@@ -420,7 +420,18 @@ export function convertToOpenRouterChatMessages(
       }
 
       case 'tool': {
-        for (const toolResponse of content) {
+        // Message-level cache control applies only to the last tool result,
+        // so parallel tool results do not each consume a cache breakpoint.
+        const messageCacheControl = getCacheControl(providerOptions);
+        let lastToolResultIndex = -1;
+        for (let i = content.length - 1; i >= 0; i--) {
+          if (content[i]?.type === 'tool-result') {
+            lastToolResultIndex = i;
+            break;
+          }
+        }
+
+        for (const [index, toolResponse] of content.entries()) {
           // Skip tool approval responses - only process tool results
           if (toolResponse.type === 'tool-approval-response') {
             continue;
@@ -433,8 +444,8 @@ export function convertToOpenRouterChatMessages(
             content,
             name: toolResponse.toolName,
             cache_control:
-              getCacheControl(providerOptions) ??
-              getCacheControl(toolResponse.providerOptions),
+              getCacheControl(toolResponse.providerOptions) ??
+              (index === lastToolResultIndex ? messageCacheControl : undefined),
           });
         }
         break;
