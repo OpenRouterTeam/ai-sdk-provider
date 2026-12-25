@@ -10,6 +10,7 @@ import type {
   OpenRouterVideoModelId,
   OpenRouterVideoSettings,
 } from '../types/openrouter-video-settings';
+import type { VideoGenerationPollResponse } from './schemas';
 
 import { APICallError } from '@ai-sdk/provider';
 import {
@@ -186,27 +187,43 @@ export class OpenRouterVideoModel implements VideoModelV4 {
     usage?: { cost?: number; is_byok?: boolean };
   }> {
     const startTime = Date.now();
+    let lastPollError: APICallError | undefined;
 
     while (Date.now() - startTime < maxPollTimeMs) {
       abortSignal?.throwIfAborted();
 
-      await delay(pollIntervalMs);
+      // Rejects only on abort; `throwIfAborted` below throws the caller's reason.
+      await delay(pollIntervalMs, { abortSignal }).catch(() => {});
 
       abortSignal?.throwIfAborted();
 
-      const { value: pollResponse } = await getFromApi({
-        url: this.config.url({
-          path: `/videos/${jobId}`,
-          modelId: this.modelId,
-        }),
-        headers,
-        failedResponseHandler: openrouterFailedResponseHandler,
-        successfulResponseHandler: createJsonResponseHandler(
-          VideoGenerationPollResponseSchema,
-        ),
-        abortSignal,
-        fetch: this.config.fetch,
-      });
+      let pollResponse: VideoGenerationPollResponse;
+      try {
+        const { value } = await getFromApi({
+          url: this.config.url({
+            path: `/videos/${jobId}`,
+            modelId: this.modelId,
+          }),
+          headers,
+          failedResponseHandler: openrouterFailedResponseHandler,
+          successfulResponseHandler: createJsonResponseHandler(
+            VideoGenerationPollResponseSchema,
+          ),
+          abortSignal,
+          fetch: this.config.fetch,
+        });
+        pollResponse = value;
+        lastPollError = undefined;
+      } catch (error) {
+        // The job is already submitted. The AI SDK retries `doGenerate` on a
+        // retryable error, which would submit and bill a second job, so keep
+        // polling this one.
+        if (APICallError.isInstance(error) && error.isRetryable) {
+          lastPollError = error;
+          continue;
+        }
+        throw error;
+      }
 
       if (pollResponse.status === 'completed') {
         return {
@@ -238,14 +255,15 @@ export class OpenRouterVideoModel implements VideoModelV4 {
     }
 
     throw new APICallError({
-      message: `Video generation timed out after ${maxPollTimeMs}ms`,
+      message: `Video generation timed out after ${maxPollTimeMs}ms. Job ID: ${jobId}`,
       url: this.config.url({
         path: `/videos/${jobId}`,
         modelId: this.modelId,
       }),
       requestBodyValues: {},
       statusCode: 408,
-      isRetryable: true,
+      cause: lastPollError,
+      isRetryable: false,
     });
   }
 }

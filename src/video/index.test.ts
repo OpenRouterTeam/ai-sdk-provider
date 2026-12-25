@@ -1,3 +1,6 @@
+import type { OpenRouterVideoSettings } from '../types/openrouter-video-settings';
+
+import { experimental_generateVideo as generateVideo } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { createOpenRouter } from '../provider';
 import { OpenRouterVideoModel } from './index';
@@ -425,6 +428,114 @@ describe('OpenRouterVideoModel', () => {
           providerOptions: {},
         }),
       ).rejects.toThrow(/timed out/);
+    });
+
+    // `generateVideo` retries `doGenerate` on retryable errors, and every
+    // `doGenerate` submits a new paid job.
+    describe('after the job is submitted', () => {
+      const jobId = 'job-test-submitted';
+      const videoBytes = new Uint8Array([0, 1, 2, 3]);
+
+      const respond = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        });
+      const pending = () => respond(createPollResponse(jobId, 'pending'));
+      const completed = () =>
+        respond(
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: ['https://example.com/video.mp4'],
+          }),
+        );
+      const failWith = (status: number) => () =>
+        respond({ error: { message: 'Poll failed', code: status } }, status);
+      const loseConnection = () => {
+        throw new TypeError('fetch failed', {
+          cause: new Error('read ECONNRESET'),
+        });
+      };
+
+      // Answers the status checks in order, repeating the last answer.
+      function run(
+        statusChecks: Array<() => Response>,
+        settings?: OpenRouterVideoSettings,
+        abortSignal?: AbortSignal,
+      ) {
+        const calls = { submit: 0, poll: 0 };
+        const provider = createOpenRouter({
+          apiKey: 'test-key',
+          fetch: async (url, init) => {
+            if (init?.method === 'POST') {
+              calls.submit++;
+              return respond(createSubmitResponse(jobId));
+            }
+            if (url.toString().endsWith(`/videos/${jobId}`)) {
+              const index = Math.min(calls.poll++, statusChecks.length - 1);
+              return statusChecks[index]!();
+            }
+            return new Response(videoBytes);
+          },
+        });
+        const result = generateVideo({
+          model: provider.videoModel('google/veo-3.1', {
+            pollIntervalMs: 10,
+            ...settings,
+          }),
+          prompt: 'A cat',
+          abortSignal,
+          download: async () => ({ data: videoBytes, mediaType: 'video/mp4' }),
+        });
+        return { calls, result };
+      }
+
+      it.each([
+        ['a 502', failWith(502)],
+        ['a 429', failWith(429)],
+        ['a lost connection', loseConnection],
+      ])('should keep polling the same job after %s', async (_, statusCheck) => {
+        const { calls, result } = run([statusCheck, pending, completed]);
+
+        expect((await result).video.uint8Array).toEqual(videoBytes);
+        expect(calls).toEqual({ submit: 1, poll: 3 });
+      });
+
+      it.each([
+        ['the job is pending', pending, undefined],
+        ['status checks fail', failWith(503), 503],
+      ])('should not submit another job when polling times out while %s', async (_, statusCheck, causeStatusCode) => {
+        const { calls, result } = run([statusCheck], { maxPollTimeMs: 50 });
+
+        const error = await result.catch((error) => error);
+        expect(calls.submit).toBe(1);
+        expect(error.message).toContain(jobId);
+        expect(error.isRetryable).toBe(false);
+        expect(error.cause?.statusCode).toBe(causeStatusCode);
+      });
+
+      it('should stop at a status check that cannot succeed', async () => {
+        const { calls, result } = run([failWith(401)]);
+
+        await expect(result).rejects.toMatchObject({
+          statusCode: 401,
+          isRetryable: false,
+        });
+        expect(calls).toEqual({ submit: 1, poll: 1 });
+      });
+
+      it('should stop waiting as soon as the call is aborted', async () => {
+        const controller = new AbortController();
+        const reason = new Error('Cancelled by the user');
+        const { calls, result } = run(
+          [pending],
+          { pollIntervalMs: 60_000 },
+          controller.signal,
+        );
+        setTimeout(() => controller.abort(reason), 10);
+
+        await expect(result).rejects.toBe(reason);
+        expect(calls).toEqual({ submit: 1, poll: 0 });
+      });
     });
 
     it('should include provider metadata with generation_id and cost', async () => {
