@@ -146,6 +146,64 @@ describe('OpenRouterEmbeddingModel', () => {
       expect(result.usage).toEqual({ tokens: 15 });
     });
 
+    describe('batch ordering', () => {
+      const embedBatch = (indices: Array<number | undefined>) => {
+        const provider = createOpenRouter({
+          apiKey: 'test-key',
+          fetch: async () =>
+            new Response(
+              JSON.stringify({
+                object: 'list',
+                model: 'openai/text-embedding-3-small',
+                data: indices.map((index, position) => ({
+                  object: 'embedding',
+                  index,
+                  embedding: [position + 1],
+                })),
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            ),
+        });
+
+        return embedMany({
+          model: provider.textEmbeddingModel('openai/text-embedding-3-small'),
+          values: ['alpha', 'beta', 'gamma'],
+          maxRetries: 0,
+        });
+      };
+
+      it('matches vectors to their inputs without reordering the response body', async () => {
+        const result = await embedBatch([2, 0, 1]);
+
+        expect(result.embeddings).toEqual([[2], [3], [1]]);
+        expect(result.responses?.[0]?.body).toMatchObject({
+          data: [{ index: 2 }, { index: 0 }, { index: 1 }],
+        });
+      });
+
+      it('keeps response order when indices are absent', async () => {
+        const result = await embedBatch([undefined, undefined, undefined]);
+        expect(result.embeddings).toEqual([[1], [2], [3]]);
+      });
+
+      it('uses the row position for a missing index without a conflict', async () => {
+        const result = await embedBatch([2, undefined, 0]);
+        expect(result.embeddings).toEqual([[3], [2], [1]]);
+      });
+
+      it.each([
+        [0, 0, 2],
+        [0, -1, 2],
+        [0, 1.5, 2],
+        [0, 3, 2],
+        [1, undefined, 2],
+      ])('rejects invalid or conflicting indices [%s, %s, %s]', async (a, b, c) => {
+        await expect(embedBatch([a, b, c])).rejects.toMatchObject({
+          name: 'AI_InvalidResponseDataError',
+        });
+      });
+    });
+
     it('should pass custom settings to API', async () => {
       let capturedRequest: Record<string, unknown> | undefined;
 

@@ -8,6 +8,7 @@ import type {
   OpenRouterEmbeddingSettings,
 } from '../types/openrouter-embedding-settings';
 
+import { InvalidResponseDataError } from '@ai-sdk/provider';
 import {
   combineHeaders,
   createJsonResponseHandler,
@@ -103,8 +104,27 @@ export class OpenRouterEmbeddingModel implements EmbeddingModelV4 {
       fetch: this.config.fetch,
     });
 
+    // The AI SDK pairs vectors with inputs by position. Use the response
+    // index when present and leave the raw response in its original order.
+    const embeddings = new Array<number[]>(responseValue.data.length);
+    for (const [position, item] of responseValue.data.entries()) {
+      const index = item.index ?? position;
+      if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= embeddings.length ||
+        embeddings[index] !== undefined
+      ) {
+        throw new InvalidResponseDataError({
+          data: { index, position, count: embeddings.length },
+          message: 'Invalid or duplicate embedding index.',
+        });
+      }
+      embeddings[index] = item.embedding;
+    }
+
     return {
-      embeddings: responseValue.data.map((item) => item.embedding),
+      embeddings,
       usage: responseValue.usage
         ? { tokens: responseValue.usage.prompt_tokens }
         : undefined,
