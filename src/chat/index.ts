@@ -724,6 +724,8 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
     const toolCallSlotByIndex = new Map<number, number>();
 
     let finishReason: LanguageModelV4FinishReason = createFinishReason('other');
+    let chunkParseFailed = false;
+    let toolStreamFailed = false;
     let receivedFinishReason = false;
     let receivedUsage = false;
     const usage: LanguageModelV4Usage = {
@@ -786,6 +788,13 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
 
             // handle failed chunk parsing / validation:
             if (!chunk.success) {
+              chunkParseFailed = true;
+              // A missing fragment can change a call even when the remaining
+              // arguments parse. A rejected trailer after the finish reason
+              // doesn't invalidate calls that have already finished.
+              if (toolCalls.length > 0 && !receivedFinishReason) {
+                toolStreamFailed = true;
+              }
               finishReason = createFinishReason('error');
               controller.enqueue({ type: 'error', error: chunk.error });
               return;
@@ -864,7 +873,14 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
 
             const choice = value.choices[0];
 
-            if (choice?.finish_reason != null) {
+            // The rejected chunk could also have contained the start of a
+            // later call. Leave text-only streams on their usual finish path.
+            if (chunkParseFailed && choice?.delta?.tool_calls?.length) {
+              toolStreamFailed = true;
+              finishReason = createFinishReason('error');
+            }
+
+            if (!toolStreamFailed && choice?.finish_reason != null) {
               finishReason = mapOpenRouterFinishReason(choice.finish_reason);
               receivedFinishReason = true;
             }
@@ -1064,7 +1080,7 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
               }
             }
 
-            if (delta.tool_calls != null) {
+            if (!toolStreamFailed && delta.tool_calls != null) {
               for (const toolCallDelta of delta.tool_calls) {
                 const deltaId = toolCallDelta.id || undefined;
                 const deltaName = toolCallDelta.function?.name || undefined;
@@ -1338,6 +1354,7 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
               if (
                 toolCall &&
                 !toolCall.sent &&
+                !toolStreamFailed &&
                 (modelCompleted || isParsableJson(toolCall.function.arguments))
               ) {
                 // Forward invalid JSON as-is so the AI SDK can report it or
