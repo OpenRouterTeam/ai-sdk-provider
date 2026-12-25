@@ -5760,6 +5760,53 @@ describe('includeRawChunks', () => {
       }
     };
 
+    it.each([
+      ['malformed JSON', 'data: {not json}\n\n'],
+      [
+        'a schema validation failure',
+        chunk(
+          '{"tool_calls":[{"index":false,"function":{"arguments":"New "}}]}',
+        ),
+      ],
+    ])('should not emit tool calls after %s even if the remaining arguments parse', async (_label, failedChunk) => {
+      const { elements, toolCalls, toolEvents } = await streamToolEvents([
+        toolCallStart(0, 'lookup', '{"city":"'),
+        failedChunk,
+        argumentChunk({ index: 0, arguments: 'York"}' }),
+        chunk('{}', 'tool_calls'),
+        'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+      // Losing "New " would produce valid JSON for a different city.
+      expect(toolCalls).toHaveLength(0);
+      expect(elements.filter((el) => el.type === 'error')).toHaveLength(1);
+      expect(
+        toolEvents.filter((el) => el.type === 'tool-input-end'),
+      ).toHaveLength(1);
+      expect(elements.at(-1)).toMatchObject({
+        type: 'finish',
+        finishReason: { unified: 'error' },
+        usage: { inputTokens: { total: 2 }, outputTokens: { total: 3 } },
+      });
+    });
+
+    it('closes all open inputs without dispatching them after an unreadable chunk', async () => {
+      const { toolEvents, toolCalls } = await streamToolEvents([
+        toolCallStart(0, 'lookup', '{"city":"London"}'),
+        toolCallStart(1, 'lookup', '{"city":"'),
+        'data: {not json}\n\n',
+        argumentChunk({ index: 1, arguments: 'York"}' }),
+        chunk('{}', 'stop'),
+        'data: [DONE]\n\n',
+      ]);
+
+      expect(toolCalls).toHaveLength(0);
+      expect(
+        toolEvents.filter((el) => el.type === 'tool-input-end'),
+      ).toMatchObject([{ id: 'call_574_0' }, { id: 'call_574_1' }]);
+    });
+
     it('should not emit a truncated tool call when a valid JSON prefix is followed by more fragments', async () => {
       const fragments = ['{"a":[1]}', '</a>\n<b>', '[2]}'];
       const { toolEvents, toolCalls } = await streamToolEvents(

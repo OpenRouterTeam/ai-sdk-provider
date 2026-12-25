@@ -724,6 +724,9 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
     const toolCallSlotByIndex = new Map<number, number>();
 
     let finishReason: LanguageModelV4FinishReason = createFinishReason('other');
+    // A rejected chunk may contain arguments for any tool. Even if the
+    // remaining fragments parse as JSON, they can describe a different call.
+    let chunkParseFailed = false;
     let receivedFinishReason = false;
     let receivedUsage = false;
     const usage: LanguageModelV4Usage = {
@@ -786,6 +789,7 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
 
             // handle failed chunk parsing / validation:
             if (!chunk.success) {
+              chunkParseFailed = true;
               finishReason = createFinishReason('error');
               controller.enqueue({ type: 'error', error: chunk.error });
               return;
@@ -864,7 +868,7 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
 
             const choice = value.choices[0];
 
-            if (choice?.finish_reason != null) {
+            if (!chunkParseFailed && choice?.finish_reason != null) {
               finishReason = mapOpenRouterFinishReason(choice.finish_reason);
               receivedFinishReason = true;
             }
@@ -1064,7 +1068,7 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
               }
             }
 
-            if (delta.tool_calls != null) {
+            if (!chunkParseFailed && delta.tool_calls != null) {
               for (const toolCallDelta of delta.tool_calls) {
                 const deltaId = toolCallDelta.id || undefined;
                 const deltaName = toolCallDelta.function?.name || undefined;
@@ -1338,6 +1342,7 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
               if (
                 toolCall &&
                 !toolCall.sent &&
+                !chunkParseFailed &&
                 (modelCompleted || isParsableJson(toolCall.function.arguments))
               ) {
                 // Forward invalid JSON as-is so the AI SDK can report it or
