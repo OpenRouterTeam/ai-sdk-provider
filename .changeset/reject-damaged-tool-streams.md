@@ -2,4 +2,4 @@
 '@openrouter/ai-sdk-provider': patch
 ---
 
-Prevent streamed chat tool calls from executing with missing arguments after a chunk fails parsing or validation. Keep the error finish reason and continue collecting usage.
+Prevent tool calls from being emitted when a rejected chat stream chunk could have changed their arguments. Preserve text-only finish reasons and completed calls when a trailing usage report fails validation.

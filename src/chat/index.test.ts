@@ -5791,6 +5791,52 @@ describe('includeRawChunks', () => {
       });
     });
 
+    it('preserves a later stop on a text-only stream after a rejected chunk', async () => {
+      const { elements } = await streamToolEvents([
+        chunk('{"content":"Hello"}'),
+        'data: {not json}\n\n',
+        chunk('{}', 'stop'),
+        'data: [DONE]\n\n',
+      ]);
+
+      expect(elements.filter((el) => el.type === 'error')).toHaveLength(1);
+      expect(elements.at(-1)).toMatchObject({
+        type: 'finish',
+        finishReason: { unified: 'stop' },
+      });
+    });
+
+    it('keeps completed tool calls when only the final usage report fails validation', async () => {
+      const { elements, toolCalls } = await streamToolEvents([
+        toolCallStart(0, 'lookup', '{"city":"New York"}'),
+        chunk('{}', 'tool_calls'),
+        'data: {"choices":[],"usage":{"prompt_tokens":"invalid","completion_tokens":3,"total_tokens":5}}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+      expect(elements.filter((el) => el.type === 'error')).toHaveLength(1);
+      expect(toolCalls).toMatchObject([{ input: '{"city":"New York"}' }]);
+      expect(elements.at(-1)).toMatchObject({
+        type: 'finish',
+        finishReason: { unified: 'error' },
+      });
+    });
+
+    it('blocks a tool call when its first fragment may have been lost', async () => {
+      const { elements, toolCalls } = await streamToolEvents([
+        'data: {not json}\n\n',
+        toolCallStart(0, 'lookup', '{"city":"York"}'),
+        chunk('{}', 'tool_calls'),
+        'data: [DONE]\n\n',
+      ]);
+
+      expect(toolCalls).toHaveLength(0);
+      expect(elements.at(-1)).toMatchObject({
+        type: 'finish',
+        finishReason: { unified: 'error' },
+      });
+    });
+
     it('closes all open inputs without dispatching them after an unreadable chunk', async () => {
       const { toolEvents, toolCalls } = await streamToolEvents([
         toolCallStart(0, 'lookup', '{"city":"London"}'),
