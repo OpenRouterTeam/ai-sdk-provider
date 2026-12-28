@@ -6029,6 +6029,59 @@ describe('includeRawChunks', () => {
         ]);
       });
 
+      it('should match interleaved unindexed argument deltas by id', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'read', arguments: '{"x":' }),
+          noIndexDelta({ id: 'call_b', name: 'read', arguments: '{"y":' }),
+          noIndexDelta({ id: 'call_a', arguments: '1}' }),
+          noIndexDelta({ id: 'call_b', arguments: '2}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expectFinalizedOnce(toolEvents, ['call_a', 'call_b']);
+        expect(toolCalls).toMatchObject([
+          { toolCallId: 'call_a', input: '{"x":1}' },
+          { toolCallId: 'call_b', input: '{"y":2}' },
+        ]);
+      });
+
+      it('should match an unindexed delta to an earlier indexed call by id', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          toolCallStart(0, 'first', '{"x":'),
+          toolCallStart(1, 'second', '{"y":2}'),
+          noIndexDelta({ id: 'call_574_0', name: 'first', arguments: '1}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expectFinalizedOnce(toolEvents, ['call_574_0', 'call_574_1']);
+        expect(toolCalls).toMatchObject([
+          { toolCallId: 'call_574_0', input: '{"x":1}' },
+          { toolCallId: 'call_574_1', input: '{"y":2}' },
+        ]);
+      });
+
+      it('should keep a new complete call that reuses an earlier id separate', async () => {
+        const { toolEvents, toolCalls } = await streamToolEvents([
+          noIndexDelta({ id: 'call_a', name: 'read', arguments: '{"x":1}' }),
+          noIndexDelta({ id: 'call_b', name: 'read', arguments: '{"x":2}' }),
+          noIndexDelta({ id: 'call_a', name: 'read', arguments: '{"x":3}' }),
+          chunk('{}', 'tool_calls'),
+          'data: [DONE]\n\n',
+        ]);
+
+        expect(toolCalls.map((call) => call.input)).toStrictEqual([
+          '{"x":1}',
+          '{"x":2}',
+          '{"x":3}',
+        ]);
+        expectFinalizedOnce(
+          toolEvents,
+          toolCalls.map((call) => call.toolCallId),
+        );
+      });
+
       it('should append continuation deltas to the most recent tool call', async () => {
         const { toolEvents, toolCalls } = await streamToolEvents([
           noIndexDelta({ id: 'call_a', name: 'first', arguments: '' }),
