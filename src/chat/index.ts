@@ -722,6 +722,8 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
     // are assigned densely in arrival order, so a provider index can be
     // re-pointed at a new slot when a different tool call reuses it.
     const toolCallSlotByIndex = new Map<number, number>();
+    // Only unique provider ids can identify a call when its index is missing.
+    const toolCallSlotById = new Map<string, number>();
 
     let finishReason: LanguageModelV4FinishReason = createFinishReason('other');
     let receivedFinishReason = false;
@@ -1111,11 +1113,26 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
                         : toolCalls.length;
                   }
                   toolCallSlotByIndex.set(toolCallDelta.index, slotIndex);
+                } else if (continuesLast) {
+                  slotIndex = lastSlot;
                 } else {
-                  // No index (allowed by the schema): a delta with a new id
-                  // or, without an id, a new function name starts a new tool
-                  // call; anything else continues the most recent one.
-                  slotIndex = continuesLast ? lastSlot : toolCalls.length;
+                  // An unindexed delta can resume an earlier parallel call by
+                  // id. A fresh, complete call can also reuse a provider id.
+                  const slot = deltaId
+                    ? toolCallSlotById.get(deltaId)
+                    : undefined;
+                  const prior = slot == null ? undefined : toolCalls[slot];
+                  slotIndex =
+                    slot != null &&
+                    prior != null &&
+                    (deltaName == null ||
+                      (deltaName === prior.function.name &&
+                        !startsSeparateCall(
+                          prior.function.arguments,
+                          toolCallDelta.function?.arguments ?? '',
+                        )))
+                      ? slot
+                      : toolCalls.length;
                 }
                 const index = slotIndex;
 
@@ -1140,7 +1157,10 @@ export class OpenRouterChatLanguageModel implements LanguageModelV4 {
                   // for parallel tool calls.
                   let toolCallId = toolCallDelta.id ?? '';
                   if (!toolCallId || seenToolCallIds.has(toolCallId)) {
+                    toolCallSlotById.delete(toolCallId);
                     toolCallId = generateId();
+                  } else {
+                    toolCallSlotById.set(toolCallId, index);
                   }
                   seenToolCallIds.add(toolCallId);
 
