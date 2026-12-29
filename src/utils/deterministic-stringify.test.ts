@@ -72,6 +72,33 @@ describe('deterministicStringify', () => {
     expect(deterministicStringify({ b: undefined, a: 1 })).toBe('{"a":1}');
   });
 
+  it('should serialize Date values like JSON.stringify', () => {
+    const date = new Date('2026-03-05T10:00:00Z');
+
+    expect(deterministicStringify(date)).toBe('"2026-03-05T10:00:00.000Z"');
+    expect(deterministicStringify({ when: date, a: { dates: [date] } })).toBe(
+      '{"a":{"dates":["2026-03-05T10:00:00.000Z"]},"when":"2026-03-05T10:00:00.000Z"}',
+    );
+    expect(deterministicStringify({ when: new Date(Number.NaN) })).toBe(
+      '{"when":null}',
+    );
+  });
+
+  it('should call toJSON and sort the keys of its result', () => {
+    class Range {
+      toJSON() {
+        return { to: 2, from: 1 };
+      }
+    }
+
+    expect(
+      deterministicStringify({
+        url: new URL('https://example.com/a'),
+        range: new Range(),
+      }),
+    ).toBe('{"range":{"from":1,"to":2},"url":"https://example.com/a"}');
+  });
+
   it('should handle deeply nested mixed structures', () => {
     const input = {
       config: {

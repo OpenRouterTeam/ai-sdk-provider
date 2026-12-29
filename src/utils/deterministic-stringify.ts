@@ -9,16 +9,20 @@
  * Arrays preserve element order. Primitives and null pass through unchanged.
  */
 export function deterministicStringify(value: unknown): string {
-  return JSON.stringify(sortKeys(value));
+  return JSON.stringify(value, sortKeys);
 }
 
-function sortKeys(value: unknown): unknown {
+/**
+ * Replacer for `JSON.stringify`, which calls `toJSON` first, so a `Date` is
+ * already a string here.
+ */
+function sortKeys(_key: string, value: unknown): unknown {
   if (value === null || value === undefined) {
     return value;
   }
 
   if (Array.isArray(value)) {
-    return value.map(sortKeys);
+    return value;
   }
 
   if (typeof value === 'object') {
@@ -26,7 +30,7 @@ function sortKeys(value: unknown): unknown {
     const entries = Object.entries(value);
     entries.sort(([a], [b]) => a.localeCompare(b));
     for (const [key, val] of entries) {
-      sorted[key] = sortKeys(val);
+      sorted[key] = val;
     }
     return sorted;
   }
