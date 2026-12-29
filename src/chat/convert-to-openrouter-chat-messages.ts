@@ -19,11 +19,11 @@ import { ReasoningDetailType } from '../schemas/reasoning-details';
 import { deterministicStringify } from '../utils/deterministic-stringify';
 import { ReasoningDetailsDuplicateTracker } from '../utils/reasoning-details-duplicate-tracker';
 import {
+  getAudioFormat,
   getBase64FromDataUrl,
   getFileDataUrl,
   getFileUrl,
   getInputAudioData,
-  MIME_TO_FORMAT,
 } from './file-url-utils';
 import { isUrl } from './is-url';
 
@@ -480,9 +480,12 @@ function mapToolResultContentParts(
         return { type: 'text', text: part.text };
 
       case 'file': {
+        const audio = part.mediaType?.startsWith('audio/')
+          ? getAudioFormat(part.mediaType)
+          : undefined;
         const dataUrl = getFileDataUrl({
           data: part.data,
-          mediaType: part.mediaType,
+          mediaType: audio?.format ? audio.mimeType : part.mediaType,
           defaultMediaType: 'application/octet-stream',
         });
 
@@ -505,16 +508,12 @@ function mapToolResultContentParts(
           };
         }
 
-        if (part.mediaType?.startsWith('audio/')) {
-          const rawFormat = part.mediaType.replace('audio/', '');
-          const format = MIME_TO_FORMAT[rawFormat];
-          if (format !== undefined) {
+        if (audio?.format) {
+          const data = getBase64FromDataUrl(dataUrl);
+          if (data !== dataUrl) {
             return {
               type: 'input_audio',
-              input_audio: {
-                data: getBase64FromDataUrl(dataUrl),
-                format,
-              },
+              input_audio: { data, format: audio.format },
             };
           }
         }

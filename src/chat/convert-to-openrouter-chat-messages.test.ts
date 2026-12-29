@@ -205,12 +205,15 @@ describe('user messages', () => {
     expect(result).toEqual([{ role: 'user', content: 'Hello' }]);
   });
 
-  it.each(
-    Object.entries(MIME_TO_FORMAT).map(([mimeSubtype, format]) => [
+  it.each([
+    ...Object.entries(MIME_TO_FORMAT).map(([mimeSubtype, format]) => [
       `audio/${mimeSubtype}`,
       format,
     ]),
-  )('should convert %s to input_audio with %s format', (mediaType, expectedFormat) => {
+    ['audio/ogg;codecs=opus', 'ogg'],
+    ['audio/ogg; codecs="opus,vorbis"', 'ogg'],
+    ['audio/mp4; codecs="mp4a.40.2"', 'm4a'],
+  ])('should convert %s to input_audio with %s format', (mediaType, expectedFormat) => {
     const result = convertToOpenRouterChatMessages([
       {
         role: 'user',
@@ -300,7 +303,10 @@ describe('user messages', () => {
     ]);
   });
 
-  it('should throw error for audio URLs', async () => {
+  it.each([
+    ['https://example.com/audio.mp3', 'audio/mpeg'],
+    ['data:audio/mpeg,%AA%00', 'audio/mpeg; rate=44100'],
+  ])('should reject non-base64 audio URLs: %s', (url, mediaType) => {
     expect(() =>
       convertToOpenRouterChatMessages([
         {
@@ -310,9 +316,9 @@ describe('user messages', () => {
               type: 'file',
               data: {
                 type: 'url',
-                url: new URL('https://example.com/audio.mp3'),
+                url: new URL(url),
               },
-              mediaType: 'audio/mpeg',
+              mediaType,
             },
           ],
         },
@@ -2932,7 +2938,11 @@ describe('multimodal tool result content (issue #181)', () => {
     ]);
   });
 
-  it('should convert tool result with file-data (audio mediaType) to input_audio part', () => {
+  it.each([
+    'audio/mpeg',
+    'audio/mpeg; rate=44100',
+    'audio/mpeg; name="Voice, 1.mp3"',
+  ])('should convert %s tool results to input_audio', (mediaType) => {
     const result = convertToOpenRouterChatMessages([
       {
         role: 'tool',
@@ -2947,7 +2957,7 @@ describe('multimodal tool result content (issue #181)', () => {
                 {
                   type: 'file',
                   data: { type: 'data', data: 'YXVkaW9fZGF0YQ==' },
-                  mediaType: 'audio/mpeg',
+                  mediaType,
                 },
               ],
             },
@@ -2967,6 +2977,38 @@ describe('multimodal tool result content (issue #181)', () => {
           format: 'mp3',
         },
       },
+    ]);
+  });
+
+  it.each([
+    'https://example.com/recording.mp3',
+    'data:audio/mpeg,%AA%00',
+  ])('keeps non-base64 audio tool results as files: %s', (url) => {
+    const result = convertToOpenRouterChatMessages([
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call-audio',
+            toolName: 'audio_tool',
+            output: {
+              type: 'content',
+              value: [
+                {
+                  type: 'file',
+                  data: { type: 'url', url: new URL(url) },
+                  mediaType: 'audio/mpeg; rate=44100',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+
+    expect(result[0]?.content).toEqual([
+      { type: 'file', file: { filename: '', file_data: url } },
     ]);
   });
 
