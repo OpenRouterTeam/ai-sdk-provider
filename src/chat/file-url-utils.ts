@@ -183,6 +183,13 @@ export const MIME_TO_FORMAT: Record<string, OpenRouterAudioFormat> = {
   pcm24: 'pcm24',
 };
 
+export function getAudioFormat(mediaType: string) {
+  // Strip parameters before building a data URL: quoted values can contain commas.
+  const mimeType = mediaType.split(';', 1)[0]!.trimEnd();
+  const format = MIME_TO_FORMAT[mimeType.replace('audio/', '')];
+  return { mimeType, format };
+}
+
 /**
  * Converts an audio file part to OpenRouter's input_audio data format.
  *
@@ -211,18 +218,17 @@ export function getInputAudioData(part: LanguageModelV4FilePart): {
   data: string;
   format: OpenRouterAudioFormat;
 } {
-  const fileData = getFileUrl({
-    part,
+  const mediaType = part.mediaType || 'audio/mpeg';
+  const { mimeType, format } = getAudioFormat(mediaType);
+  const fileData = getFileDataUrl({
+    data: part.data,
+    mediaType: mimeType,
     defaultMediaType: 'audio/mpeg',
   });
 
-  // OpenRouter's input_audio doesn't support URLs directly
-  if (
-    isUrl({
-      url: fileData,
-      protocols: new Set(['http:', 'https:'] as const),
-    })
-  ) {
+  // Only an inline base64 payload can be sent as input_audio.
+  const data = getBase64FromDataUrl(fileData);
+  if (data === fileData) {
     throw new Error(
       `Audio files cannot be provided as URLs.\n\n` +
         `OpenRouter requires audio to be base64-encoded. Please:\n` +
@@ -233,16 +239,6 @@ export function getInputAudioData(part: LanguageModelV4FilePart): {
         `Learn more: https://openrouter.ai/docs/features/multimodal/audio`,
     );
   }
-
-  // Extract base64 data (handles both data URLs and raw base64)
-  const data = getBase64FromDataUrl(fileData);
-
-  // Map media type to format
-  const mediaType = part.mediaType || 'audio/mpeg';
-  const rawFormat = mediaType.replace('audio/', '');
-
-  // Normalize format names for OpenRouter using MIME type mapping
-  const format = MIME_TO_FORMAT[rawFormat];
 
   if (format === undefined) {
     const supportedList = OPENROUTER_AUDIO_FORMATS.join(', ');
