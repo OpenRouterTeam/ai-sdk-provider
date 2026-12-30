@@ -16,6 +16,7 @@ import {
   combineHeaders,
   createJsonResponseHandler,
   DEFAULT_MAX_DOWNLOAD_SIZE,
+  DownloadError,
   delay,
   extractResponseHeaders,
   getFromApi,
@@ -297,21 +298,26 @@ export class OpenRouterVideoModel implements VideoModelV4 {
         mediaType: normalizeVideoMediaType(responseHeaders?.['content-type']),
       };
     } catch (error) {
-      // Core would retry doGenerate on these and submit another billable job.
-      if (APICallError.isInstance(error) && error.isRetryable) {
-        throw new APICallError({
-          message: error.message,
-          url: error.url,
-          requestBodyValues: error.requestBodyValues,
-          statusCode: error.statusCode,
-          responseHeaders: error.responseHeaders,
-          responseBody: error.responseBody,
-          cause: error.cause,
-          data: error.data,
-          isRetryable: false,
-        });
+      if (!APICallError.isInstance(error)) {
+        throw error;
       }
-      throw error;
+      throw new APICallError({
+        // getFromApi hides the size-limit DownloadError behind a generic
+        // "Failed to process ... response" message.
+        message: DownloadError.isInstance(error.cause)
+          ? error.cause.message
+          : error.message,
+        url: error.url,
+        requestBodyValues: error.requestBodyValues,
+        statusCode: error.statusCode,
+        responseHeaders: error.responseHeaders,
+        responseBody: error.responseBody,
+        cause: error.cause,
+        data: error.data,
+        // Core would retry doGenerate on a retryable error and submit another
+        // billable job.
+        isRetryable: false,
+      });
     }
   }
 }

@@ -732,7 +732,7 @@ describe('OpenRouterVideoModel', () => {
 
       assert(APICallError.isInstance(thrown));
       assert(DownloadError.isInstance(thrown.cause));
-      expect(thrown.cause.message).toContain(
+      expect(thrown.message).toContain(
         `exceeded maximum size of ${testVideoBytes.length - 1} bytes`,
       );
     });
