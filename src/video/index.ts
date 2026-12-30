@@ -14,11 +14,13 @@ import type {
 import { APICallError } from '@ai-sdk/provider';
 import {
   combineHeaders,
-  createBinaryResponseHandler,
   createJsonResponseHandler,
+  DEFAULT_MAX_DOWNLOAD_SIZE,
   delay,
+  extractResponseHeaders,
   getFromApi,
   postJsonToApi,
+  readResponseWithSizeLimit,
 } from '@ai-sdk/provider-utils';
 import { buildFileDataUrl } from '../chat/file-url-utils';
 import { openrouterFailedResponseHandler } from '../schemas/error-response';
@@ -271,11 +273,17 @@ export class OpenRouterVideoModel implements VideoModelV4 {
       }),
     );
 
+    const maxBytes =
+      this.settings.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_SIZE;
+
     const { value, responseHeaders } = await getFromApi({
       url,
       headers,
       failedResponseHandler: openrouterFailedResponseHandler,
-      successfulResponseHandler: createBinaryResponseHandler(),
+      successfulResponseHandler: async ({ response }) => ({
+        responseHeaders: extractResponseHeaders(response),
+        value: await readResponseWithSizeLimit({ response, url, maxBytes }),
+      }),
       abortSignal,
       fetch: this.config.fetch,
       validateUrl: true,

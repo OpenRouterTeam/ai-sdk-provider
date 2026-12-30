@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { APICallError } from '@ai-sdk/provider';
+import { DownloadError } from '@ai-sdk/provider-utils';
+import { assert, describe, expect, it } from 'vitest';
 import { createOpenRouter } from '../provider';
 import { OpenRouterVideoModel } from './index';
 
@@ -705,6 +707,33 @@ describe('OpenRouterVideoModel', () => {
       await expect(
         generate(provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 })),
       ).rejects.toThrow('Video content has expired');
+    });
+
+    it('should reject a video larger than maxDownloadBytes', async () => {
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: createMockFetchSequence([
+          createSubmitResponse(jobId),
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: [
+              `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+            ],
+          }),
+          createVideoContentResponse(),
+        ]),
+      });
+      const model = provider.videoModel('google/veo-3.1', {
+        pollIntervalMs: 10,
+        maxDownloadBytes: testVideoBytes.length - 1,
+      });
+
+      const thrown = await generate(model).catch((e: unknown) => e);
+
+      assert(APICallError.isInstance(thrown));
+      assert(DownloadError.isInstance(thrown.cause));
+      expect(thrown.cause.message).toContain(
+        `exceeded maximum size of ${testVideoBytes.length - 1} bytes`,
+      );
     });
   });
 });

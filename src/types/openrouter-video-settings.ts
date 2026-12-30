@@ -20,6 +20,12 @@ export type OpenRouterVideoSettings = {
   maxPollTimeMs?: number;
 
   /**
+   * Maximum size in bytes of each downloaded video. Larger downloads fail.
+   * @default 2147483648 (2 GiB)
+   */
+  maxDownloadBytes?: number;
+
+  /**
    * Additional body parameters to send with the video generation request.
    */
   extraBody?: Record<string, unknown>;
