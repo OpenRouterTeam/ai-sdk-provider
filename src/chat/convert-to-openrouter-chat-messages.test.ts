@@ -688,6 +688,34 @@ describe('cache control', () => {
     ]);
   });
 
+  it('keeps single-text users in blocks only through the last cache breakpoint', () => {
+    const result = convertToOpenRouterChatMessages([
+      { role: 'user', content: [{ type: 'text', text: 'Context' }] },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: 'Request',
+            providerOptions: {
+              anthropic: { cache_control: { type: 'ephemeral' } },
+            },
+          },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'Reply' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Follow-up' }] },
+    ]);
+
+    expect(result[0]?.content).toStrictEqual([
+      { type: 'text', text: 'Context' },
+    ]);
+    expect(result[1]?.content).toStrictEqual([
+      { type: 'text', text: 'Request', cache_control: { type: 'ephemeral' } },
+    ]);
+    expect(result[3]?.content).toBe('Follow-up');
+  });
+
   it('should pass cache control to multiple image parts from user message provider metadata', () => {
     const result = convertToOpenRouterChatMessages([
       {
