@@ -1,5 +1,6 @@
 import { APICallError } from '@ai-sdk/provider';
 import { DownloadError } from '@ai-sdk/provider-utils';
+import { experimental_generateVideo as generateVideo } from 'ai';
 import { assert, describe, expect, it } from 'vitest';
 import { createOpenRouter } from '../provider';
 import { OpenRouterVideoModel } from './index';
@@ -734,6 +735,38 @@ describe('OpenRouterVideoModel', () => {
       expect(thrown.cause.message).toContain(
         `exceeded maximum size of ${testVideoBytes.length - 1} bytes`,
       );
+    });
+
+    it('should not resubmit the job when the download returns 503', async () => {
+      const mock = createCapturingMockFetch([
+        createSubmitResponse(jobId),
+        createPollResponse(jobId, 'completed', {
+          unsigned_urls: [
+            `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+          ],
+        }),
+        new Response('Service Unavailable', {
+          status: 503,
+          statusText: 'Service Unavailable',
+        }),
+      ]);
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: mock.fetch,
+      });
+
+      const thrown = await generateVideo({
+        model: provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+        prompt: 'A cat',
+        maxRetries: 2,
+      }).catch((e: unknown) => e);
+
+      assert(APICallError.isInstance(thrown));
+      expect(thrown.statusCode).toBe(503);
+      expect(thrown.isRetryable).toBe(false);
+      expect(
+        mock.capturedRequests.filter((request) => request.method === 'POST'),
+      ).toHaveLength(1);
     });
   });
 });

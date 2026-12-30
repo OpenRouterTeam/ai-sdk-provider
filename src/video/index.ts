@@ -276,25 +276,43 @@ export class OpenRouterVideoModel implements VideoModelV4 {
     const maxBytes =
       this.settings.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_SIZE;
 
-    const { value, responseHeaders } = await getFromApi({
-      url,
-      headers,
-      failedResponseHandler: openrouterFailedResponseHandler,
-      successfulResponseHandler: async ({ response }) => ({
-        responseHeaders: extractResponseHeaders(response),
-        value: await readResponseWithSizeLimit({ response, url, maxBytes }),
-      }),
-      abortSignal,
-      fetch: this.config.fetch,
-      validateUrl: true,
-      credentialedOrigin: trustedOrigin,
-      trustedOrigin,
-    });
+    try {
+      const { value, responseHeaders } = await getFromApi({
+        url,
+        headers,
+        failedResponseHandler: openrouterFailedResponseHandler,
+        successfulResponseHandler: async ({ response }) => ({
+          responseHeaders: extractResponseHeaders(response),
+          value: await readResponseWithSizeLimit({ response, url, maxBytes }),
+        }),
+        abortSignal,
+        fetch: this.config.fetch,
+        validateUrl: true,
+        credentialedOrigin: trustedOrigin,
+        trustedOrigin,
+      });
 
-    return {
-      data: value,
-      mediaType: normalizeVideoMediaType(responseHeaders?.['content-type']),
-    };
+      return {
+        data: value,
+        mediaType: normalizeVideoMediaType(responseHeaders?.['content-type']),
+      };
+    } catch (error) {
+      // Core would retry doGenerate on these and submit another billable job.
+      if (APICallError.isInstance(error) && error.isRetryable) {
+        throw new APICallError({
+          message: error.message,
+          url: error.url,
+          requestBodyValues: error.requestBodyValues,
+          statusCode: error.statusCode,
+          responseHeaders: error.responseHeaders,
+          responseBody: error.responseBody,
+          cause: error.cause,
+          data: error.data,
+          isRetryable: false,
+        });
+      }
+      throw error;
+    }
   }
 }
 
