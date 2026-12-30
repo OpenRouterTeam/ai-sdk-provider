@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { APICallError } from '@ai-sdk/provider';
+import { DownloadError } from '@ai-sdk/provider-utils';
+import { experimental_generateVideo as generateVideo } from 'ai';
+import { assert, describe, expect, it } from 'vitest';
 import { createOpenRouter } from '../provider';
 import { OpenRouterVideoModel } from './index';
+
+const testVideoBytes = new Uint8Array([0, 1, 2, 3]);
 
 function createSubmitResponse(jobId: string) {
   return {
@@ -31,23 +36,49 @@ function createPollResponse(
   };
 }
 
-function createMockFetchSequence(responses: Array<Record<string, unknown>>) {
+function createVideoContentResponse(contentType: string | null = 'video/mp4') {
+  return new Response(testVideoBytes, {
+    status: 200,
+    headers: contentType != null ? { 'content-type': contentType } : {},
+  });
+}
+
+function toResponse(
+  response: Record<string, unknown> | Response | undefined,
+  callIndex: number,
+  url: URL | RequestInfo,
+): Response {
+  if (response === undefined) {
+    throw new Error(`Unexpected fetch call #${callIndex + 1}: ${String(url)}`);
+  }
+  if (response instanceof Response) {
+    return response;
+  }
+  return new Response(JSON.stringify(response), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function createMockFetchSequence(
+  responses: Array<Record<string, unknown> | Response>,
+) {
   let callIndex = 0;
-  return async (): Promise<Response> => {
-    const response = responses[callIndex]!;
+  return async (url: URL | RequestInfo): Promise<Response> => {
+    const response = toResponse(responses[callIndex], callIndex, url);
     callIndex++;
-    return new Response(JSON.stringify(response), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
+    return response;
   };
 }
 
-function createCapturingMockFetch(responses: Array<Record<string, unknown>>) {
+function createCapturingMockFetch(
+  responses: Array<Record<string, unknown> | Response>,
+) {
   let callIndex = 0;
   const capturedRequests: Array<{
     url: string;
     method: string;
+    headers: Headers;
     body: Record<string, unknown> | undefined;
   }> = [];
 
@@ -58,18 +89,33 @@ function createCapturingMockFetch(responses: Array<Record<string, unknown>>) {
     const bodyText = init?.body as string | undefined;
     capturedRequests.push({
       url: url.toString(),
-      method: init?.method ?? 'POST',
+      method: init?.method ?? 'GET',
+      headers: new Headers(init?.headers),
       body: bodyText ? JSON.parse(bodyText) : undefined,
     });
-    const response = responses[callIndex]!;
+    const response = toResponse(responses[callIndex], callIndex, url);
     callIndex++;
-    return new Response(JSON.stringify(response), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
+    return response;
   };
 
   return { fetch, capturedRequests };
+}
+
+function generate(model: OpenRouterVideoModel) {
+  return model.doGenerate({
+    prompt: 'A cat',
+    n: 1,
+    aspectRatio: undefined,
+    resolution: undefined,
+    duration: undefined,
+    fps: undefined,
+    seed: undefined,
+    image: undefined,
+    frameImages: undefined,
+    inputReferences: undefined,
+    generateAudio: undefined,
+    providerOptions: {},
+  });
 }
 
 describe('OpenRouterVideoModel', () => {
@@ -96,7 +142,7 @@ describe('OpenRouterVideoModel', () => {
   });
 
   describe('doGenerate', () => {
-    it('should submit and poll until complete, returning video URLs', async () => {
+    it('should submit and poll until complete, returning video bytes', async () => {
       const jobId = 'job-test-123';
       const videoUrl = 'https://storage.example.com/video.mp4';
 
@@ -109,6 +155,7 @@ describe('OpenRouterVideoModel', () => {
             unsigned_urls: [videoUrl],
             usage: { cost: 0.5 },
           }),
+          createVideoContentResponse(),
         ]),
       });
       const model = provider.videoModel('google/veo-3.1', {
@@ -132,8 +179,8 @@ describe('OpenRouterVideoModel', () => {
 
       expect(result.videos).toHaveLength(1);
       expect(result.videos[0]).toEqual({
-        type: 'url',
-        url: videoUrl,
+        type: 'binary',
+        data: testVideoBytes,
         mediaType: 'video/mp4',
       });
       expect(result.warnings).toEqual([]);
@@ -147,6 +194,7 @@ describe('OpenRouterVideoModel', () => {
         createPollResponse(jobId, 'completed', {
           unsigned_urls: ['https://example.com/video.mp4'],
         }),
+        createVideoContentResponse(),
       ]);
 
       const provider = createOpenRouter({
@@ -188,6 +236,7 @@ describe('OpenRouterVideoModel', () => {
         createPollResponse(jobId, 'completed', {
           unsigned_urls: ['https://example.com/video.mp4'],
         }),
+        createVideoContentResponse(),
       ]);
 
       const provider = createOpenRouter({
@@ -224,6 +273,7 @@ describe('OpenRouterVideoModel', () => {
         createPollResponse(jobId, 'completed', {
           unsigned_urls: ['https://example.com/video.mp4'],
         }),
+        createVideoContentResponse(),
       ]);
 
       const provider = createOpenRouter({
@@ -275,6 +325,7 @@ describe('OpenRouterVideoModel', () => {
         createPollResponse(jobId, 'completed', {
           unsigned_urls: ['https://example.com/video.mp4'],
         }),
+        createVideoContentResponse(),
       ]);
 
       const provider = createOpenRouter({
@@ -322,6 +373,7 @@ describe('OpenRouterVideoModel', () => {
           createPollResponse(jobId, 'completed', {
             unsigned_urls: ['https://example.com/video.mp4'],
           }),
+          createVideoContentResponse(),
         ]),
       });
       const model = provider.videoModel('google/veo-3.1', {
@@ -437,6 +489,7 @@ describe('OpenRouterVideoModel', () => {
             unsigned_urls: ['https://example.com/video.mp4'],
             usage: { cost: 1.25 },
           }),
+          createVideoContentResponse(),
         ]),
       });
       const model = provider.videoModel('google/veo-3.1', {
@@ -511,6 +564,8 @@ describe('OpenRouterVideoModel', () => {
               'https://example.com/video2.mp4',
             ],
           }),
+          createVideoContentResponse(),
+          createVideoContentResponse(),
         ]),
       });
       const model = provider.videoModel('google/veo-3.1', {
@@ -534,15 +589,248 @@ describe('OpenRouterVideoModel', () => {
 
       expect(result.videos).toHaveLength(2);
       expect(result.videos[0]).toEqual({
-        type: 'url',
-        url: 'https://example.com/video1.mp4',
+        type: 'binary',
+        data: testVideoBytes,
         mediaType: 'video/mp4',
       });
       expect(result.videos[1]).toEqual({
-        type: 'url',
-        url: 'https://example.com/video2.mp4',
+        type: 'binary',
+        data: testVideoBytes,
         mediaType: 'video/mp4',
       });
+    });
+  });
+
+  describe('video download', () => {
+    const jobId = 'job-test-download';
+
+    it('should download same-origin content URLs with the API key', async () => {
+      const contentUrl = `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`;
+      const mock = createCapturingMockFetch([
+        createSubmitResponse(jobId),
+        createPollResponse(jobId, 'completed', {
+          unsigned_urls: [contentUrl],
+        }),
+        createVideoContentResponse(),
+      ]);
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: mock.fetch,
+      });
+
+      const result = await generate(
+        provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+      );
+
+      expect(mock.capturedRequests).toHaveLength(3);
+      const download = mock.capturedRequests[2]!;
+      expect(download.url).toBe(contentUrl);
+      expect(download.headers.get('authorization')).toBe('Bearer test-key');
+      expect(result.videos).toEqual([
+        { type: 'binary', data: testVideoBytes, mediaType: 'video/mp4' },
+      ]);
+    });
+
+    it('should send only the API key and user agent to the content URL', async () => {
+      const mock = createCapturingMockFetch([
+        createSubmitResponse(jobId),
+        createPollResponse(jobId, 'completed', {
+          unsigned_urls: [
+            `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+          ],
+        }),
+        createVideoContentResponse(),
+      ]);
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        api_keys: { anthropic: 'sk-ant-test' },
+        appName: 'Test App',
+        headers: { 'X-Custom-Auth': 'custom-secret' },
+        fetch: mock.fetch,
+      });
+
+      await generate(
+        provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+      );
+
+      expect(mock.capturedRequests[0]!.headers.has('x-provider-api-keys')).toBe(
+        true,
+      );
+      expect([...mock.capturedRequests[2]!.headers.keys()]).toEqual([
+        'authorization',
+        'user-agent',
+      ]);
+    });
+
+    it('should not send the API key to a cross-origin content URL', async () => {
+      const contentUrl = 'https://storage.example.com/video.mp4';
+      const mock = createCapturingMockFetch([
+        createSubmitResponse(jobId),
+        createPollResponse(jobId, 'completed', {
+          unsigned_urls: [contentUrl],
+        }),
+        createVideoContentResponse(),
+      ]);
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: mock.fetch,
+      });
+
+      await generate(
+        provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+      );
+
+      expect(mock.capturedRequests).toHaveLength(3);
+      // The submit request does carry the key, so the mock captures headers.
+      expect(mock.capturedRequests[0]!.headers.get('authorization')).toBe(
+        'Bearer test-key',
+      );
+      const download = mock.capturedRequests[2]!;
+      expect(download.url).toBe(contentUrl);
+      expect(download.headers.has('authorization')).toBe(false);
+    });
+
+    it.each([
+      { contentType: 'video/webm; codecs="vp9"', expected: 'video/webm' },
+      { contentType: 'video/mp4;charset=binary', expected: 'video/mp4' },
+      { contentType: 'application/octet-stream', expected: 'video/mp4' },
+      { contentType: null, expected: 'video/mp4' },
+    ])('should normalize content-type $contentType to $expected', async ({
+      contentType,
+      expected,
+    }) => {
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: createMockFetchSequence([
+          createSubmitResponse(jobId),
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: ['https://example.com/video.mp4'],
+          }),
+          createVideoContentResponse(contentType),
+        ]),
+      });
+
+      const result = await generate(
+        provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+      );
+
+      expect(result.videos[0]?.mediaType).toBe(expected);
+    });
+
+    it('should surface OpenRouter error messages from a failed download', async () => {
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: createMockFetchSequence([
+          createSubmitResponse(jobId),
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: [
+              `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+            ],
+          }),
+          new Response(
+            JSON.stringify({
+              error: { message: 'Video content has expired', code: 404 },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          ),
+        ]),
+      });
+
+      await expect(
+        generate(provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 })),
+      ).rejects.toThrow('Video content has expired');
+    });
+
+    it('should reject a video larger than maxDownloadBytes', async () => {
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: createMockFetchSequence([
+          createSubmitResponse(jobId),
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: [
+              `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+            ],
+          }),
+          createVideoContentResponse(),
+        ]),
+      });
+      const model = provider.videoModel('google/veo-3.1', {
+        pollIntervalMs: 10,
+        maxDownloadBytes: testVideoBytes.length - 1,
+      });
+
+      const thrown = await generate(model).catch((e: unknown) => e);
+
+      assert(APICallError.isInstance(thrown));
+      assert(DownloadError.isInstance(thrown.cause));
+      expect(thrown.message).toContain(
+        `exceeded maximum size of ${testVideoBytes.length - 1} bytes`,
+      );
+    });
+
+    it('should cap the error body of a failed download at maxDownloadBytes', async () => {
+      const maxDownloadBytes = 64;
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: createMockFetchSequence([
+          createSubmitResponse(jobId),
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: [
+              `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+            ],
+          }),
+          new Response(
+            JSON.stringify({
+              error: { message: 'x'.repeat(maxDownloadBytes), code: 500 },
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } },
+          ),
+        ]),
+      });
+      const model = provider.videoModel('google/veo-3.1', {
+        pollIntervalMs: 10,
+        maxDownloadBytes,
+      });
+
+      const thrown = await generate(model).catch((e: unknown) => e);
+
+      assert(APICallError.isInstance(thrown));
+      expect(thrown.statusCode).toBe(500);
+      expect(thrown.message).toContain(
+        `exceeded maximum size of ${maxDownloadBytes} bytes`,
+      );
+    });
+
+    it('should not resubmit the job when the download returns 503', async () => {
+      const mock = createCapturingMockFetch([
+        createSubmitResponse(jobId),
+        createPollResponse(jobId, 'completed', {
+          unsigned_urls: [
+            `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+          ],
+        }),
+        new Response('Service Unavailable', {
+          status: 503,
+          statusText: 'Service Unavailable',
+        }),
+      ]);
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: mock.fetch,
+      });
+
+      const thrown = await generateVideo({
+        model: provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+        prompt: 'A cat',
+        maxRetries: 2,
+      }).catch((e: unknown) => e);
+
+      assert(APICallError.isInstance(thrown));
+      expect(thrown.statusCode).toBe(503);
+      expect(thrown.isRetryable).toBe(false);
+      expect(
+        mock.capturedRequests.filter((request) => request.method === 'POST'),
+      ).toHaveLength(1);
     });
   });
 });

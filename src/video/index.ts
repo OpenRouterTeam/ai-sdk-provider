@@ -15,9 +15,13 @@ import { APICallError } from '@ai-sdk/provider';
 import {
   combineHeaders,
   createJsonResponseHandler,
+  DEFAULT_MAX_DOWNLOAD_SIZE,
+  DownloadError,
   delay,
+  extractResponseHeaders,
   getFromApi,
   postJsonToApi,
+  readResponseWithSizeLimit,
 } from '@ai-sdk/provider-utils';
 import { buildFileDataUrl } from '../chat/file-url-utils';
 import { openrouterFailedResponseHandler } from '../schemas/error-response';
@@ -36,6 +40,11 @@ type OpenRouterVideoConfig = {
 
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 const DEFAULT_MAX_POLL_TIME_MS = 600_000;
+
+// A browser follows a download redirect itself and strips only Authorization
+// from a cross-origin hop, so any other header, such as X-Provider-API-Keys,
+// would reach the redirect target. The content endpoint needs only the key.
+const DOWNLOAD_HEADER_NAMES = new Set(['authorization', 'user-agent']);
 
 export class OpenRouterVideoModel implements VideoModelV4 {
   readonly specificationVersion = 'v4';
@@ -141,10 +150,15 @@ export class OpenRouterVideoModel implements VideoModelV4 {
 
     if (pollResult.unsigned_urls) {
       for (const url of pollResult.unsigned_urls) {
-        videos.push({
-          type: 'url',
+        const { data, mediaType } = await this.downloadVideo({
           url,
-          mediaType: 'video/mp4',
+          headers: mergedHeaders,
+          abortSignal,
+        });
+        videos.push({
+          type: 'binary',
+          data,
+          mediaType,
         });
       }
     }
@@ -248,6 +262,104 @@ export class OpenRouterVideoModel implements VideoModelV4 {
       isRetryable: true,
     });
   }
+
+  private async downloadVideo({
+    url,
+    headers,
+    abortSignal,
+  }: {
+    url: string;
+    headers: Record<string, string | undefined>;
+    abortSignal?: AbortSignal;
+  }): Promise<{ data: Uint8Array; mediaType: string }> {
+    const trustedOrigin = getOrigin(
+      this.config.url({
+        path: '/videos',
+        modelId: this.modelId,
+      }),
+    );
+
+    const maxBytes =
+      this.settings.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_SIZE;
+
+    try {
+      const { value, responseHeaders } = await getFromApi({
+        url,
+        headers: Object.fromEntries(
+          Object.entries(headers).filter(([name]) =>
+            DOWNLOAD_HEADER_NAMES.has(name.toLowerCase()),
+          ),
+        ),
+        // The JSON error handler alone would read an error body up to the
+        // 2 GiB default, whatever maxDownloadBytes is.
+        failedResponseHandler: async ({ response, ...options }) => {
+          const body = await readResponseWithSizeLimit({
+            response,
+            url,
+            maxBytes,
+          });
+          return openrouterFailedResponseHandler({
+            ...options,
+            response: new Response(body as Uint8Array<ArrayBuffer>, {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers,
+            }),
+          });
+        },
+        successfulResponseHandler: async ({ response }) => ({
+          responseHeaders: extractResponseHeaders(response),
+          value: await readResponseWithSizeLimit({ response, url, maxBytes }),
+        }),
+        abortSignal,
+        fetch: this.config.fetch,
+        validateUrl: true,
+        credentialedOrigin: trustedOrigin,
+        trustedOrigin,
+      });
+
+      return {
+        data: value,
+        mediaType: normalizeVideoMediaType(responseHeaders?.['content-type']),
+      };
+    } catch (error) {
+      if (!APICallError.isInstance(error)) {
+        throw error;
+      }
+      throw new APICallError({
+        // getFromApi hides the size-limit DownloadError behind a generic
+        // "Failed to process ... response" message.
+        message: DownloadError.isInstance(error.cause)
+          ? error.cause.message
+          : error.message,
+        url: error.url,
+        requestBodyValues: error.requestBodyValues,
+        statusCode: error.statusCode,
+        responseHeaders: error.responseHeaders,
+        responseBody: error.responseBody,
+        cause: error.cause,
+        data: error.data,
+        // Core would retry doGenerate on a retryable error and submit another
+        // billable job.
+        isRetryable: false,
+      });
+    }
+  }
+}
+
+function getOrigin(url: string): string {
+  return new URL(url).origin;
+}
+
+/**
+ * Strips parameters (e.g. `; codecs=...`) from a Content-Type header and falls
+ * back to `video/mp4` when it is missing or a generic binary type.
+ */
+function normalizeVideoMediaType(contentType: string | undefined): string {
+  const mediaType = contentType?.split(';')[0]?.trim().toLowerCase();
+  return mediaType && mediaType !== 'application/octet-stream'
+    ? mediaType
+    : 'video/mp4';
 }
 
 function convertImageToFrameImage(
