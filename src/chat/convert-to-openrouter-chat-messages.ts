@@ -446,6 +446,21 @@ export function convertToOpenRouterChatMessages(
     }
   }
 
+  // Moving a breakpoint to a later tool result must not collapse earlier
+  // user blocks into strings. Only the cached prefix needs a stable shape.
+  const lastBreakpoint = messages.findLastIndex(
+    (message) =>
+      ('cache_control' in message && message.cache_control) ||
+      (Array.isArray(message.content) &&
+        message.content.some((part) => part.cache_control)),
+  );
+  for (let i = 0; i < lastBreakpoint; i++) {
+    const message = messages[i];
+    if (message?.role === 'user' && typeof message.content === 'string') {
+      message.content = [{ type: 'text', text: message.content }];
+    }
+  }
+
   return messages;
 }
 
