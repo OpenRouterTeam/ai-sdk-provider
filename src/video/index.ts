@@ -281,7 +281,23 @@ export class OpenRouterVideoModel implements VideoModelV4 {
       const { value, responseHeaders } = await getFromApi({
         url,
         headers,
-        failedResponseHandler: openrouterFailedResponseHandler,
+        // The JSON error handler alone would read an error body up to the
+        // 2 GiB default, whatever maxDownloadBytes is.
+        failedResponseHandler: async ({ response, ...options }) => {
+          const body = await readResponseWithSizeLimit({
+            response,
+            url,
+            maxBytes,
+          });
+          return openrouterFailedResponseHandler({
+            ...options,
+            response: new Response(body as Uint8Array<ArrayBuffer>, {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers,
+            }),
+          });
+        },
         successfulResponseHandler: async ({ response }) => ({
           responseHeaders: extractResponseHeaders(response),
           value: await readResponseWithSizeLimit({ response, url, maxBytes }),

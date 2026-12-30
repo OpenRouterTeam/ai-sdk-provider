@@ -737,6 +737,39 @@ describe('OpenRouterVideoModel', () => {
       );
     });
 
+    it('should cap the error body of a failed download at maxDownloadBytes', async () => {
+      const maxDownloadBytes = 64;
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        fetch: createMockFetchSequence([
+          createSubmitResponse(jobId),
+          createPollResponse(jobId, 'completed', {
+            unsigned_urls: [
+              `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+            ],
+          }),
+          new Response(
+            JSON.stringify({
+              error: { message: 'x'.repeat(maxDownloadBytes), code: 500 },
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } },
+          ),
+        ]),
+      });
+      const model = provider.videoModel('google/veo-3.1', {
+        pollIntervalMs: 10,
+        maxDownloadBytes,
+      });
+
+      const thrown = await generate(model).catch((e: unknown) => e);
+
+      assert(APICallError.isInstance(thrown));
+      expect(thrown.statusCode).toBe(500);
+      expect(thrown.message).toContain(
+        `exceeded maximum size of ${maxDownloadBytes} bytes`,
+      );
+    });
+
     it('should not resubmit the job when the download returns 503', async () => {
       const mock = createCapturingMockFetch([
         createSubmitResponse(jobId),
