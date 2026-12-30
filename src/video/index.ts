@@ -41,6 +41,11 @@ type OpenRouterVideoConfig = {
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 const DEFAULT_MAX_POLL_TIME_MS = 600_000;
 
+// A browser follows a download redirect itself and strips only Authorization
+// from a cross-origin hop, so any other header, such as X-Provider-API-Keys,
+// would reach the redirect target. The content endpoint needs only the key.
+const DOWNLOAD_HEADER_NAMES = new Set(['authorization', 'user-agent']);
+
 export class OpenRouterVideoModel implements VideoModelV4 {
   readonly specificationVersion = 'v4';
   readonly provider = 'openrouter';
@@ -280,7 +285,11 @@ export class OpenRouterVideoModel implements VideoModelV4 {
     try {
       const { value, responseHeaders } = await getFromApi({
         url,
-        headers,
+        headers: Object.fromEntries(
+          Object.entries(headers).filter(([name]) =>
+            DOWNLOAD_HEADER_NAMES.has(name.toLowerCase()),
+          ),
+        ),
         // The JSON error handler alone would read an error body up to the
         // 2 GiB default, whatever maxDownloadBytes is.
         failedResponseHandler: async ({ response, ...options }) => {

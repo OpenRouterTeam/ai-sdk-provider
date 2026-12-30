@@ -631,6 +631,37 @@ describe('OpenRouterVideoModel', () => {
       ]);
     });
 
+    it('should send only the API key and user agent to the content URL', async () => {
+      const mock = createCapturingMockFetch([
+        createSubmitResponse(jobId),
+        createPollResponse(jobId, 'completed', {
+          unsigned_urls: [
+            `https://openrouter.ai/api/v1/videos/${jobId}/content?index=0`,
+          ],
+        }),
+        createVideoContentResponse(),
+      ]);
+      const provider = createOpenRouter({
+        apiKey: 'test-key',
+        api_keys: { anthropic: 'sk-ant-test' },
+        appName: 'Test App',
+        headers: { 'X-Custom-Auth': 'custom-secret' },
+        fetch: mock.fetch,
+      });
+
+      await generate(
+        provider.videoModel('google/veo-3.1', { pollIntervalMs: 10 }),
+      );
+
+      expect(mock.capturedRequests[0]!.headers.has('x-provider-api-keys')).toBe(
+        true,
+      );
+      expect([...mock.capturedRequests[2]!.headers.keys()]).toEqual([
+        'authorization',
+        'user-agent',
+      ]);
+    });
+
     it('should not send the API key to a cross-origin content URL', async () => {
       const contentUrl = 'https://storage.example.com/video.mp4';
       const mock = createCapturingMockFetch([
