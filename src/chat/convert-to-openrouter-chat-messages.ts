@@ -45,9 +45,12 @@ export function getCacheControl(
 
 function getImageDetail(
   providerOptions: SharedV4ProviderMetadata | undefined,
-): 'auto' | 'low' | 'high' | undefined {
+): 'auto' | 'low' | 'high' | 'original' | undefined {
   const detail = providerOptions?.openrouter?.imageDetail;
-  return detail === 'auto' || detail === 'low' || detail === 'high'
+  return detail === 'auto' ||
+    detail === 'low' ||
+    detail === 'high' ||
+    detail === 'original'
     ? detail
     : undefined;
 }

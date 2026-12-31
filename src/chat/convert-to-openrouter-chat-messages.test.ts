@@ -65,7 +65,7 @@ describe('user messages', () => {
     ]);
   });
 
-  it('should set image_url detail from part providerOptions.openrouter.imageDetail', async () => {
+  it.each(['low', 'original'])('should forward %s image detail', (detail) => {
     const result = convertToOpenRouterChatMessages([
       {
         role: 'user',
@@ -80,7 +80,7 @@ describe('user messages', () => {
             mediaType: 'image/png',
             providerOptions: {
               openrouter: {
-                imageDetail: 'low',
+                imageDetail: detail,
               },
             },
           },
@@ -97,7 +97,7 @@ describe('user messages', () => {
             type: 'image_url',
             image_url: {
               url: 'https://example.com/image.png',
-              detail: 'low',
+              detail,
             },
           },
         ],
@@ -2572,7 +2572,7 @@ describe('multimodal tool result content (issue #181)', () => {
     ]);
   });
 
-  it('should set image_url detail on tool result images from providerOptions.openrouter.imageDetail', () => {
+  it.each(['high', 'original'])('forwards %s tool image detail', (detail) => {
     const result = convertToOpenRouterChatMessages([
       {
         role: 'tool',
@@ -2588,7 +2588,7 @@ describe('multimodal tool result content (issue #181)', () => {
                   type: 'file',
                   data: { type: 'data', data: 'AAECAw==' },
                   mediaType: 'image/jpeg',
-                  providerOptions: { openrouter: { imageDetail: 'high' } },
+                  providerOptions: { openrouter: { imageDetail: detail } },
                 },
               ],
             },
@@ -2600,7 +2600,7 @@ describe('multimodal tool result content (issue #181)', () => {
     expect(result[0]?.content).toEqual([
       {
         type: 'image_url',
-        image_url: { url: 'data:image/jpeg;base64,AAECAw==', detail: 'high' },
+        image_url: { url: 'data:image/jpeg;base64,AAECAw==', detail },
       },
     ]);
   });
