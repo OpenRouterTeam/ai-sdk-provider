@@ -385,9 +385,11 @@ To override a configured key for one call, set it explicitly (for example `allow
 
 ### Image Detail
 
-For vision requests, pass the OpenAI-compatible `imageDetail` option
-(`'auto'`, `'low'` or `'high'`) on the image file part. The provider forwards
-it as `image_url.detail`:
+For vision requests, set `providerOptions.openrouter.imageDetail` on an image
+file part in a user message or tool result. The provider forwards `'auto'`,
+`'low'`, `'high'` or `'original'` as `image_url.detail`. Use `'original'` to
+request the original resolution. OpenRouter falls back to `'high'` for
+providers that don't support it.
 
 ```typescript
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
