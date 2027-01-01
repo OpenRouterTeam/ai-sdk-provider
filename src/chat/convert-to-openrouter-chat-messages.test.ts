@@ -781,6 +781,44 @@ describe('cache control', () => {
     ]);
   });
 
+  it('should pass part-level cache control to file parts given as an http(s) URL (issue #673)', () => {
+    const result = convertToOpenRouterChatMessages([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'file',
+            mediaType: 'application/pdf',
+            filename: 'report.pdf',
+            data: {
+              type: 'url',
+              url: new URL('https://example.com/report.pdf'),
+            },
+            providerOptions: {
+              openrouter: { cacheControl: { type: 'ephemeral' } },
+            },
+          },
+        ],
+      },
+    ]);
+
+    expect(result).toEqual([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'file',
+            file: {
+              filename: 'report.pdf',
+              file_data: 'https://example.com/report.pdf',
+            },
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+      },
+    ]);
+  });
+
   it('should handle mixed part-specific and message-level cache control for multiple parts', () => {
     const result = convertToOpenRouterChatMessages([
       {

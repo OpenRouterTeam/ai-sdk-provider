@@ -25,7 +25,6 @@ import {
   getInputAudioData,
   MIME_TO_FORMAT,
 } from './file-url-utils';
-import { isUrl } from './is-url';
 
 // Type for OpenRouter Cache Control following Anthropic's pattern
 export type OpenRouterCacheControl = { type: 'ephemeral'; ttl?: '5m' | '1h' };
@@ -195,21 +194,6 @@ export function convertToOpenRouterChatMessages(
                   part,
                   defaultMediaType: 'application/pdf',
                 });
-
-                if (
-                  isUrl({
-                    url: fileData,
-                    protocols: new Set(['http:', 'https:'] as const),
-                  })
-                ) {
-                  return {
-                    type: 'file' as const,
-                    file: {
-                      filename: fileName,
-                      file_data: fileData,
-                    },
-                  } satisfies ChatCompletionContentPart;
-                }
 
                 return {
                   type: 'file' as const,
